@@ -267,7 +267,7 @@ class MangaTools:
         }
 
     def search_manga(self, title=None, tags=(), exclude_tags=(), demographic=(), publication_status=(),
-                     content_rating=("safe", "suggestive"), order=None, limit=10, hide_my_titles=False):
+                     content_rating=None, order=None, limit=10, hide_my_titles=False):
         tags, exclude_tags = list(tags or []), list(exclude_tags or [])
         if not title and not tags:
             raise ToolError("give a title and/or at least one tag")
@@ -468,7 +468,7 @@ TOOLS = [
                                        "enum": ["ongoing", "completed", "hiatus", "cancelled"]}},
                 "content_rating": {"type": "array", "items": {"type": "string",
                                    "enum": ["safe", "suggestive", "erotica", "pornographic"]},
-                                   "description": "Default: safe and suggestive."},
+                                   "description": "Default: all ratings, including erotica and pornographic."},
                 "order": {"type": "string", "enum": list(ORDERS),
                           "description": "Default: relevance with a title, otherwise follows (most popular first)."},
                 "limit": {"type": "integer", "minimum": 1, "maximum": 50, "default": 10},
