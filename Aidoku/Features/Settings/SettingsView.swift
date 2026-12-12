@@ -157,7 +157,7 @@ extension SettingsView {
         }
     }
 
-    @ContentBuilder
+    @ViewBuilder
     var yearInReviewButton: some View {
         YearInReviewOpenCell {
             showRecapSheet = true

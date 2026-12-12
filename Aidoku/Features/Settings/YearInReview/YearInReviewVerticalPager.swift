@@ -240,11 +240,16 @@ private final class YearInReviewPageController: UIPageViewController {
         super.viewDidLayoutSubviews()
 
         let usesVerticalBar: Bool
+        // verticalBarEdge only exists in the iOS 27.1 SDK, which GitHub's runners don't have yet
+#if compiler(>=6.4)
         if #available(iOS 27.1, *) {
             usesVerticalBar = traitCollection.verticalBarEdge != .unspecified
         } else {
             usesVerticalBar = false
         }
+#else
+        usesVerticalBar = false
+#endif
         Task { @MainActor [weak self] in
             guard let self, !self.view.bounds.isEmpty else { return }
             var frame = CGRect(
