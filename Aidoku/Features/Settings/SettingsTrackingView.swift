@@ -65,6 +65,21 @@ struct SettingsTrackingView: View {
                     title: "Auto-link MangaDex & AniList",
                     value: .toggle(.init())
                 ))
+                SettingView(setting: .init(
+                    key: AppSettings.tracking.syncOnAppOpen.key,
+                    title: "Sync When Opening Aidoku",
+                    value: .toggle(.init())
+                ))
+                SettingView(setting: .init(
+                    key: AppSettings.tracking.mirrorMangaDexLists.key,
+                    title: "MangaDex Lists as Categories",
+                    value: .toggle(.init())
+                ))
+                SettingView(setting: .init(
+                    key: AppSettings.tracking.importMangaDexFollows.key,
+                    title: "Add MangaDex Follows to Library",
+                    value: .toggle(.init())
+                ))
                 Button {
                     linkingLibrary = true
                     Task {
@@ -88,7 +103,11 @@ struct SettingsTrackingView: View {
                 Text(linkLibraryResult ?? """
                     Titles you read or add to your library are linked to MangaDex (from the MangaDex source, \
                     or an exact title match) and to the AniList entry MangaDex points to, \
-                    so chapters, status and scores reach both.
+                    so chapters, status and scores reach both. Updates made offline are sent later, \
+                    and opening Aidoku pulls in chapters read elsewhere. With MangaDex Lists as Categories, \
+                    linked titles sit in Reading, Plan to Read, Completed, On Hold, Dropped or Re-reading \
+                    to match MangaDex, and moving a title between them changes its MangaDex status. \
+                    Adding follows needs the MangaDex source installed.
                     """)
             }
 
@@ -222,6 +241,7 @@ struct SettingsTrackingView: View {
             if let tracker = credentialTracker {
                 CredentialLoginView(tracker: tracker) {
                     credentialTracker = nil
+                    trackersNeedingRelogin.remove(tracker.id)
                     if let index = trackers.firstIndex(where: { $0.id == tracker.id }) {
                         trackers[index] = tracker
                     }
@@ -237,6 +257,12 @@ struct SettingsTrackingView: View {
         .task {
             guard !loadedData else { return }
 
+            if TrackerManager.mangadex.isLoggedIn {
+                await TrackerManager.mangadex.api.checkLogin()
+                if await TrackerManager.mangadex.api.loginRejected {
+                    trackersNeedingRelogin.insert(TrackerManager.mangadex.id)
+                }
+            }
             for tracker in trackers {
                 guard let oauthTracker = tracker as? OAuthTracker else { continue }
                 await oauthTracker.oauthClient.loadTokens()

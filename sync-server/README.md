@@ -16,6 +16,20 @@ result links back to that exact AniList entry. Titles MangaDex has no AniList li
 Aidoku itself writes to MangaDex and AniList directly as you read, through its MangaDex and
 AniList trackers. This service catches everything done outside Aidoku, about once a minute.
 
+## In Aidoku
+
+Settings → Tracking:
+- Log in to **AniList** and **MangaDex**. MangaDex asks for the same four values as the server, below.
+  Both logins are saved in Aidoku's app data, so AltStore's backup brings them back after the app is
+  deactivated and reactivated.
+- **Auto-link MangaDex & AniList** (on by default): titles you add or read are linked automatically.
+  **Link Library Now** does the same for everything already in your library.
+- **Sync When Opening Aidoku** (on by default): every time the app opens or comes back to the foreground,
+  it checks both logins, sends anything that failed while offline, and marks chapters read that you
+  read elsewhere (from your AniList list, and from MangaDex for titles from the MangaDex source).
+
+Everything is optional: with no accounts logged in, Aidoku works exactly as before, offline included.
+
 ## 1. Get the credentials
 
 **MangaDex:** go to mangadex.org → Settings → API Clients → create a personal client.

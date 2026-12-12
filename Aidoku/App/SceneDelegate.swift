@@ -71,6 +71,9 @@ class SceneDelegate: UIResponder, UIWindowSceneDelegate {
         Task {
             await YearInReviewManager.shared.generateIfAvailable()
         }
+        Task {
+            await TrackerManager.shared.syncOnAppOpen()
+        }
     }
 
     func sceneDidEnterBackground(_ scene: UIScene) {

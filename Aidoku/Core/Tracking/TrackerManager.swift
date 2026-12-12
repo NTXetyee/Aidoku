@@ -53,10 +53,15 @@ actor TrackerManager {
     private var pageUpdateTask: Task<(), Never>?
     /// Manga that auto-linking already tried this launch, so a failed lookup isn't repeated on every chapter.
     private var autoLinkAttempted: Set<MangaIdentifier> = []
+    /// Manga whose read progress couldn't be sent to a tracker (e.g. while offline).
+    private var pendingPushes: Set<MangaIdentifier>
+    private var lastAppOpenSync = Date.distantPast
 
     init() {
         self.trackingState = UserDefaults.standard.data(forKey: "Tracker.pageTrackingState")
             .flatMap { try? JSONDecoder().decode(TrackingState.self, from: $0) } ?? .init()
+        self.pendingPushes = UserDefaults.standard.data(forKey: "Tracker.pendingPushes")
+            .flatMap { try? JSONDecoder().decode(Set<MangaIdentifier>.self, from: $0) } ?? []
     }
 
     /// Send chapter read update to logged in trackers.
@@ -72,13 +77,21 @@ actor TrackerManager {
             CoreDataManager.shared.getTracks(mangaId: mangaId, context: context).map { $0.toItem() }
         }
 
+        var failed = false
+        defer { setPendingPush(mangaId: mangaId, pending: failed) }
+
         for item in trackItems {
             guard
                 skipTracker?.id != item.trackerId,
                 let tracker = Self.getTracker(id: item.trackerId),
                 !(tracker is PageTracker),
-                let state = try? await tracker.getState(trackId: item.id)
+                tracker.isLoggedIn
             else { continue }
+            guard let state = try? await tracker.getState(trackId: item.id) else {
+                // usually offline: retried when the app is next opened or comes back to the foreground
+                failed = true
+                continue
+            }
 
             // Check if we need to update based on chapter display mode
             var shouldUpdate = false
@@ -181,6 +194,7 @@ actor TrackerManager {
             do {
                 try await tracker.update(trackId: item.id, update: update)
             } catch {
+                failed = true
                 LogManager.logger.error("Failed to set tracker chapter as completed (\(tracker.id)): \(error)")
             }
         }
@@ -810,5 +824,217 @@ extension TrackerManager {
             trackingState.pendingPageUpdates.append(update)
         }
         savePageTrackingState()
+    }
+}
+
+// MARK: - Offline queue and sync on app open
+extension TrackerManager {
+    private func setPendingPush(mangaId: MangaIdentifier, pending: Bool) {
+        let changed = pending ? pendingPushes.insert(mangaId).inserted : pendingPushes.remove(mangaId) != nil
+        if changed {
+            UserDefaults.standard.set(try? JSONEncoder().encode(pendingPushes), forKey: "Tracker.pendingPushes")
+        }
+    }
+
+    /// Resends the latest read chapter of every manga whose tracker update failed earlier.
+    func flushPendingPushes() async {
+        for mangaId in pendingPushes {
+            let highest = await CoreDataManager.shared.container.performBackgroundTask { context in
+                CoreDataManager.shared.getHighestReadNumber(mangaId: mangaId, context: context)
+            }
+            guard let highest, highest > 0 else {
+                setPendingPush(mangaId: mangaId, pending: false)
+                continue
+            }
+            // setCompleted clears the entry on success and keeps it if it fails again
+            await setCompleted(mangaId: mangaId, chapter: AidokuRunner.Chapter(key: "", chapterNumber: highest))
+        }
+        await processPendingUpdates()
+    }
+
+    /// Called when the app opens or comes back to the foreground: checks tracker logins, sends
+    /// anything queued while offline, then pulls progress made on other devices and sites.
+    func syncOnAppOpen() async {
+        guard Date().timeIntervalSince(lastAppOpenSync) > 120 else { return }
+        lastAppOpenSync = Date()
+
+        if Self.mangadex.isLoggedIn {
+            await Self.mangadex.api.checkLogin()
+        }
+        await flushPendingPushes()
+
+        guard AppSettings.tracking.syncOnAppOpen.get() else { return }
+        await pullAniListProgress()
+        await pullMangaDexReadChapters()
+        await mirrorMangaDexLists()
+    }
+
+    private func allTrackItems(trackerId: String) async -> [TrackItem] {
+        await CoreDataManager.shared.container.performBackgroundTask { context in
+            CoreDataManager.shared.getTracks(context: context)
+                .filter { $0.trackerId == trackerId }
+                .map { $0.toItem() }
+        }
+    }
+
+    /// Marks chapters read locally up to each title's AniList progress (one request for the whole list).
+    private func pullAniListProgress() async {
+        let anilist = Self.anilist
+        guard anilist.isLoggedIn else { return }
+        let items = await allTrackItems(trackerId: anilist.id)
+        guard !items.isEmpty, let progress = try? await anilist.api.getMangaProgress() else { return }
+
+        for item in items {
+            guard let mediaId = Int(item.id), let remote = progress[mediaId], remote > 0 else { continue }
+            let mangaId = item.mangaId
+            let displayMode = ChapterTitleDisplayMode(
+                rawValue: UserDefaults.standard.integer(forKey: "Manga.chapterDisplayMode.\(mangaId)")
+            ) ?? .default
+            guard displayMode != .volume else { continue }
+            let target = Float(remote - item.chapterOffset)
+
+            let chapters: [AidokuRunner.Chapter] = await CoreDataManager.shared.container.performBackgroundTask { context in
+                let highest = CoreDataManager.shared.getHighestReadNumber(mangaId: mangaId, context: context) ?? 0
+                guard target > highest else { return [] }
+                return CoreDataManager.shared.getChapters(mangaId: mangaId, context: context)
+                    .map { $0.toNewChapter() }
+                    .filter {
+                        guard let number = $0.chapterNumber else { return false }
+                        return number > highest && floor(number) <= target
+                    }
+            }
+            if !chapters.isEmpty {
+                await HistoryManager.shared.addHistory(mangaId: mangaId, chapters: chapters, skipTracker: anilist)
+            }
+        }
+    }
+
+    /// Marks chapters read locally that were read on MangaDex, for titles from a MangaDex source
+    /// (where chapter keys are MangaDex chapter ids).
+    private func pullMangaDexReadChapters() async {
+        let mangadex = Self.mangadex
+        guard mangadex.isLoggedIn else { return }
+        let items = await allTrackItems(trackerId: mangadex.id)
+            .filter { MangaDexTracker.isMangaDexSource($0.mangaId.sourceKey) }
+        guard !items.isEmpty, let read = try? await mangadex.api.getReadChapters(ids: items.map(\.id)) else { return }
+
+        for item in items {
+            guard let readIds = read[item.id], !readIds.isEmpty else { continue }
+            let mangaId = item.mangaId
+            let chapters: [AidokuRunner.Chapter] = await CoreDataManager.shared.container.performBackgroundTask { context in
+                CoreDataManager.shared.getChapters(mangaId: mangaId, context: context).compactMap { object in
+                    let key = object.id
+                    guard readIds.contains(key) else { return nil }
+                    let history = CoreDataManager.shared.getHistory(
+                        chapterId: .init(sourceKey: mangaId.sourceKey, mangaKey: mangaId.mangaKey, chapterKey: key),
+                        context: context
+                    )
+                    return history?.completed == true ? nil : object.toNewChapter()
+                }
+            }
+            if !chapters.isEmpty {
+                await HistoryManager.shared.addHistory(mangaId: mangaId, chapters: chapters, skipTracker: mangadex)
+            }
+        }
+    }
+}
+
+// MARK: - MangaDex lists as library categories
+extension TrackerManager {
+    /// MangaDex reading statuses and the library category each one is shown in.
+    static let mangaDexListCategories: [(status: String, category: String)] = [
+        ("reading", "Reading"),
+        ("plan_to_read", "Plan to Read"),
+        ("completed", "Completed"),
+        ("on_hold", "On Hold"),
+        ("dropped", "Dropped"),
+        ("re_reading", "Re-reading")
+    ]
+
+    /// Puts every library title linked to MangaDex in the category of its MangaDex list.
+    /// Only these six categories are touched; any other categories a title is in are kept.
+    func mirrorMangaDexLists() async {
+        let mangadex = Self.mangadex
+        guard mangadex.isLoggedIn, AppSettings.tracking.mirrorMangaDexLists.get() else { return }
+        guard let statuses = try? await mangadex.api.getAllStatuses() else { return }
+
+        if AppSettings.tracking.importMangaDexFollows.get() {
+            await importMangaDexFollows(statuses: statuses)
+        }
+
+        let items = await allTrackItems(trackerId: mangadex.id)
+        let mapping = Dictionary(uniqueKeysWithValues: Self.mangaDexListCategories.map { ($0.status, $0.category) })
+        let statusCategories = Set(mapping.values)
+
+        let changed = await CoreDataManager.shared.container.performBackgroundTask { context in
+            var changed = false
+            for item in items {
+                guard let library = CoreDataManager.shared.getLibraryManga(mangaId: item.mangaId, context: context) else {
+                    continue
+                }
+                let current = CoreDataManager.shared.getCategories(mangaId: item.mangaId, context: context)
+                let currentTitles = Set(current.compactMap(\.title))
+                let wanted = statuses[item.id].flatMap { mapping[$0] }
+                var newTitles = currentTitles.subtracting(statusCategories)
+                if let wanted {
+                    newTitles.insert(wanted)
+                }
+                guard newTitles != currentTitles else { continue }
+                library.categories = NSSet(array: newTitles.map { title in
+                    CoreDataManager.shared.getCategory(title: title, context: context)
+                        ?? CoreDataManager.shared.createCategory(title: title, context: context)
+                })
+                changed = true
+            }
+            if changed {
+                try? context.save()
+            }
+            return changed
+        }
+        if changed {
+            NotificationCenter.default.post(name: .updateCategories, object: nil)
+            NotificationCenter.default.post(name: .updateLibrary, object: nil)
+        }
+    }
+
+    /// Adds titles followed on MangaDex to the library, through an installed MangaDex source.
+    private func importMangaDexFollows(statuses: [String: String]) async {
+        let sources = await SourceManager.shared.getLoadedSources()
+        guard let source = sources.first(where: { MangaDexTracker.isMangaDexSource($0.key) }) else { return }
+        let linked = Set(await allTrackItems(trackerId: Self.mangadex.id).map(\.id))
+        let missing = statuses.keys.filter { !linked.contains($0) }
+        // a few per run, so a large follow list doesn't stall the app
+        for mangaKey in missing.prefix(20) {
+            let mangaId = MangaIdentifier(sourceKey: source.key, mangaKey: mangaKey)
+            let inLibrary = await CoreDataManager.shared.container.performBackgroundTask { context in
+                CoreDataManager.shared.hasLibraryManga(mangaId: mangaId, context: context)
+            }
+            guard !inLibrary else { continue }
+            let manga = AidokuRunner.Manga(sourceKey: source.key, key: mangaKey, title: "")
+            await MangaManager.shared.addToLibrary(manga: manga, fetchMangaDetails: true)
+        }
+    }
+
+    /// Moving a linked title into one of the MangaDex list categories in Aidoku updates its
+    /// status on MangaDex and the other linked trackers.
+    func categoriesChanged(mangaId: MangaIdentifier, categories: [String]) async {
+        guard AppSettings.tracking.mirrorMangaDexLists.get(), Self.mangadex.isLoggedIn else { return }
+        let matches = Self.mangaDexListCategories.filter { categories.contains($0.category) }
+        guard matches.count == 1, let status = MangaDexTracker.trackStatus(matches[0].status) else { return }
+
+        let tracks: [TrackItem] = await CoreDataManager.shared.container.performBackgroundTask { context in
+            CoreDataManager.shared.getTracks(mangaId: mangaId, context: context).map { $0.toItem() }
+        }
+        guard tracks.contains(where: { $0.trackerId == Self.mangadex.id }) else { return }
+        for item in tracks {
+            guard let tracker = Self.getTracker(id: item.trackerId), !(tracker is PageTracker), tracker.isLoggedIn else {
+                continue
+            }
+            do {
+                try await tracker.update(trackId: item.id, update: TrackUpdate(status: status))
+            } catch {
+                LogManager.logger.error("Failed to update status from category (\(tracker.id)): \(error)")
+            }
+        }
     }
 }

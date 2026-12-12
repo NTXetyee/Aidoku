@@ -118,9 +118,23 @@ enum AniListQueries {
     }
     """
 
+    static let progressQuery = """
+    query ($userId: Int) {
+      MediaListCollection(userId: $userId, type: MANGA) {
+        lists {
+          entries {
+            mediaId
+            progress
+          }
+        }
+      }
+    }
+    """
+
     static let viewerQuery = """
     query {
       Viewer {
+        id
         mediaListOptions {
           scoreFormat
         }
@@ -228,7 +242,22 @@ struct AniListDate: Codable, Sendable {
 }
 
 struct User: Codable, Sendable {
+    var id: Int?
     var mediaListOptions: MediaListOptions?
+}
+
+struct AniListProgressVars: Codable, Sendable {
+    let userId: Int
+}
+
+struct AniListProgressResponse: Codable, Sendable {
+    struct Collection: Codable, Sendable { let lists: [EntryList]? }
+    struct EntryList: Codable, Sendable { let entries: [Entry]? }
+    struct Entry: Codable, Sendable {
+        let mediaId: Int
+        let progress: Int?
+    }
+    let MediaListCollection: Collection?
 }
 
 struct MediaListOptions: Codable, Sendable {

@@ -29,7 +29,7 @@ struct CredentialLoginView: View {
                         }
                         .textInputAutocapitalization(.never)
                         .autocorrectionDisabled()
-                        .textContentType(field.id == "username" ? .username : field.id == "password" ? .password : nil)
+                        .textContentType(contentType(for: field))
                     }
                 } footer: {
                     if let help = tracker.credentialHelp {
@@ -57,6 +57,14 @@ struct CredentialLoginView: View {
                     }
                 }
             }
+        }
+    }
+
+    private func contentType(for field: CredentialField) -> UITextContentType? {
+        switch field.id {
+            case "username": .username
+            case "password": .password
+            default: nil
         }
     }
 

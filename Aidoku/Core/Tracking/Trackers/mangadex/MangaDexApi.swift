@@ -39,6 +39,7 @@ actor MangaDexApi {
             "client_secret": credentials.clientSecret
         ])
         Self.saveCredentials(credentials)
+        loginRejected = false
         apply(response)
     }
 
@@ -155,6 +156,13 @@ actor MangaDexApi {
         return try decoder.decode(MangaDexMangaListResponse.self, from: data).data
     }
 
+    /// Every followed title's reading status, keyed by MangaDex id.
+    func getAllStatuses() async throws -> [String: String] {
+        struct Response: Codable { let statuses: LenientDictionary<String> }
+        let data = try await send("GET", "/manga/status")
+        return try decoder.decode(Response.self, from: data).statuses.value
+    }
+
     func getStatus(id: String) async throws -> String? {
         let data = try await send("GET", "/manga/\(id)/status")
         return try decoder.decode(MangaDexStatusResponse.self, from: data).status
@@ -163,6 +171,39 @@ actor MangaDexApi {
     func getReadChapters(id: String) async throws -> Set<String> {
         let data = try await send("GET", "/manga/\(id)/read")
         return Set(try decoder.decode(MangaDexReadResponse.self, from: data).data)
+    }
+
+    /// Read chapter ids for many titles at once.
+    func getReadChapters(ids: [String]) async throws -> [String: Set<String>] {
+        struct Response: Codable { let data: LenientDictionary<[String]> }
+        var result: [String: Set<String>] = [:]
+        var start = 0
+        while start < ids.count {
+            let chunk = ids[start..<min(start + 100, ids.count)]
+            let query = chunk.map { URLQueryItem(name: "ids[]", value: $0) } + [URLQueryItem(name: "grouped", value: "true")]
+            let data = try await send("GET", "/manga/read", query: query)
+            for (id, chapters) in try decoder.decode(Response.self, from: data).data.value {
+                result[id] = Set(chapters)
+            }
+            start += 100
+        }
+        return result
+    }
+
+    /// Whether the saved login was rejected the last time it was used.
+    private(set) var loginRejected = false
+
+    /// Checks the saved login, e.g. after the app was reinstalled or restored.
+    func checkLogin() async {
+        guard Self.loadCredentials() != nil else { return }
+        do {
+            _ = try await validToken()
+            loginRejected = false
+        } catch MangaDexError.loginFailed(_) {
+            loginRejected = true
+        } catch {
+            // offline or MangaDex is down: keep the login as it is
+        }
     }
 
     func getRating(id: String) async throws -> Int? {
@@ -230,8 +271,13 @@ actor MangaDexApi {
     }
 }
 
-// MARK: - Keychain
+// MARK: - Credential storage
+// Saved in the app's data (UserDefaults), like the other trackers' tokens, so the login survives
+// AltStore deactivating and reactivating the app, which backs up and restores app data but not
+// the keychain. A keychain copy is kept as a fallback.
 extension MangaDexApi {
+    private static let defaultsKey = "Tracker.mangadex.credentials"
+
     private static var keychainQuery: [String: Any] {
         [
             kSecClass as String: kSecClassGenericPassword,
@@ -241,6 +287,16 @@ extension MangaDexApi {
     }
 
     nonisolated static func loadCredentials() -> MangaDexCredentials? {
+        if let data = UserDefaults.standard.data(forKey: defaultsKey),
+           let credentials = try? JSONDecoder().decode(MangaDexCredentials.self, from: data) {
+            return credentials
+        }
+        guard let credentials = loadKeychainCredentials() else { return nil }
+        UserDefaults.standard.set(try? JSONEncoder().encode(credentials), forKey: defaultsKey)
+        return credentials
+    }
+
+    private nonisolated static func loadKeychainCredentials() -> MangaDexCredentials? {
         var query = keychainQuery
         query[kSecReturnData as String] = true
         query[kSecMatchLimit as String] = kSecMatchLimitOne
@@ -253,6 +309,7 @@ extension MangaDexApi {
 
     nonisolated static func saveCredentials(_ credentials: MangaDexCredentials) {
         guard let data = try? JSONEncoder().encode(credentials) else { return }
+        UserDefaults.standard.set(data, forKey: defaultsKey)
         SecItemDelete(keychainQuery as CFDictionary)
         var query = keychainQuery
         query[kSecValueData as String] = data
@@ -261,6 +318,7 @@ extension MangaDexApi {
     }
 
     nonisolated static func deleteCredentials() {
+        UserDefaults.standard.removeObject(forKey: defaultsKey)
         SecItemDelete(keychainQuery as CFDictionary)
     }
 }

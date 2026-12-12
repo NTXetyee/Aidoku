@@ -321,6 +321,7 @@ extension MangaManager {
             categories: categories
         )
         NotificationCenter.default.post(name: .updateMangaCategories, object: MangaInfo(id: mangaId))
+        await TrackerManager.shared.categoriesChanged(mangaId: mangaId, categories: categories)
     }
 }
 

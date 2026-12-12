@@ -10,11 +10,17 @@ struct TrackingSettings: Sendable {
         [
             updateAfterReading,
             autoSyncFromTracker,
-            autoLinkMangaDex
+            autoLinkMangaDex,
+            syncOnAppOpen,
+            mirrorMangaDexLists,
+            importMangaDexFollows
         ]
     }
 
     let updateAfterReading = SettingsKey<Bool>("Tracking.updateAfterReading", default: true)
     let autoSyncFromTracker = SettingsKey<Bool>("Tracking.autoSyncFromTracker", default: false)
     let autoLinkMangaDex = SettingsKey<Bool>("Tracking.autoLinkMangaDex", default: true)
+    let syncOnAppOpen = SettingsKey<Bool>("Tracking.syncOnAppOpen", default: true)
+    let mirrorMangaDexLists = SettingsKey<Bool>("Tracking.mirrorMangaDexLists", default: true)
+    let importMangaDexFollows = SettingsKey<Bool>("Tracking.importMangaDexFollows", default: false)
 }

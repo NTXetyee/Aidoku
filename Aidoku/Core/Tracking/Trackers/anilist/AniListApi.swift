@@ -64,6 +64,26 @@ extension AniListApi {
         )
     }
 
+    /// Chapter progress for every manga on the user's list, in one request.
+    func getMangaProgress() async throws -> [Int: Int] {
+        guard let userId = await getUser()?.id else {
+            throw AniListTrackerError.getStateFailed
+        }
+        let response: GraphQLResponse<AniListProgressResponse> = try await request(
+            GraphQLVariableQuery(query: AniListQueries.progressQuery, variables: AniListProgressVars(userId: userId))
+        )
+        guard let collection = response.data?.MediaListCollection else {
+            throw AniListTrackerError.getStateFailed
+        }
+        var result: [Int: Int] = [:]
+        for list in collection.lists ?? [] {
+            for entry in list.entries ?? [] {
+                result[entry.mediaId] = entry.progress ?? 0
+            }
+        }
+        return result
+    }
+
     func getUser() async -> User? {
         let response: GraphQLResponse<AniListViewerResponse>? = try? await request(
             GraphQLQuery(query: AniListQueries.viewerQuery)
