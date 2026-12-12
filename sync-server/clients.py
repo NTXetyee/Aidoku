@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import logging
+import threading
 import time
 import urllib.error
 import urllib.parse
@@ -84,6 +85,10 @@ class MangaDex:
         self._refresh = None
         self._expires = 0.0
         self._last_call = 0.0
+        # The sync loop and the MCP endpoint share one instance from different threads: the lock
+        # guards the token state and the pacing timestamp (so calls stay ~4/s in total).
+        self._lock = threading.RLock()
+        self._tags = None
 
     # auth
     def _token(self):
@@ -115,15 +120,16 @@ class MangaDex:
         return self._access
 
     def _call(self, method, path, *, params=None, body=None, auth=True):
-        wait = self.min_interval - (time.time() - self._last_call)
-        if wait > 0:
-            time.sleep(wait)
-        self._last_call = time.time()
-        url = self.API + path
-        if params:
-            url += "?" + urllib.parse.urlencode(params, doseq=True)
-        headers = {"Authorization": f"Bearer {self._token()}"} if auth else {}
-        return _request(method, url, headers=headers, body=body)
+        with self._lock:
+            wait = self.min_interval - (time.time() - self._last_call)
+            if wait > 0:
+                time.sleep(wait)
+            self._last_call = time.time()
+            url = self.API + path
+            if params:
+                url += "?" + urllib.parse.urlencode(params, doseq=True)
+            headers = {"Authorization": f"Bearer {self._token()}"} if auth else {}
+            return _request(method, url, headers=headers, body=body)
 
     # reads
     def reading_statuses(self) -> dict[str, str]:
@@ -169,11 +175,49 @@ class MangaDex:
                 })
         return chapters
 
-    def search(self, title, limit=10) -> list[dict]:
-        res = self._call("GET", "/manga", params={
-            "title": title, "limit": limit, "contentRating[]": self.CONTENT_RATINGS,
-        }, auth=False)
+    def search(self, title=None, limit=10, *, included_tags=(), excluded_tags=(), demographics=(),
+               statuses=(), content_ratings=None, order=None, offset=0) -> list[dict]:
+        """Search titles. Tags are tag ids (see ``tags()``); order is e.g. ``{"followedCount": "desc"}``."""
+        params = {"limit": limit, "offset": offset,
+                  "contentRating[]": list(content_ratings or self.CONTENT_RATINGS)}
+        if title:
+            params["title"] = title
+        if included_tags:
+            params["includedTags[]"] = list(included_tags)
+            params["includedTagsMode"] = "AND"
+        if excluded_tags:
+            params["excludedTags[]"] = list(excluded_tags)
+            params["excludedTagsMode"] = "OR"
+        if demographics:
+            params["publicationDemographic[]"] = list(demographics)
+        if statuses:
+            params["status[]"] = list(statuses)
+        for key, direction in (order or {}).items():
+            params[f"order[{key}]"] = direction
+        res = self._call("GET", "/manga", params=params, auth=False)
         return [{"id": m["id"], **m["attributes"]} for m in res.get("data", [])]
+
+    def tags(self) -> dict[str, dict]:
+        """All MangaDex tags: {lowercase english name: {id, name, group}} (cached, they rarely change)."""
+        if self._tags is None:
+            res = self._call("GET", "/manga/tag", auth=False)
+            tags = {}
+            for t in res.get("data", []):
+                name = (_as_dict(t["attributes"].get("name")).get("en") or "").strip()
+                if name:
+                    tags[name.lower()] = {"id": t["id"], "name": name, "group": t["attributes"].get("group")}
+            self._tags = tags
+        return self._tags
+
+    def statistics(self, ids) -> dict[str, dict]:
+        """Community stats per title: {id: {"rating": bayesian average or None, "follows": int}}."""
+        out = {}
+        for chunk in _chunks(ids, 100):
+            res = self._call("GET", "/statistics/manga", params={"manga[]": chunk}, auth=False)
+            for manga_id, st in _as_dict(res.get("statistics")).items():
+                rating = _as_dict(st.get("rating"))
+                out[manga_id] = {"rating": rating.get("bayesian"), "follows": st.get("follows")}
+        return out
 
     # writes
     def set_status(self, manga_id, status):
@@ -205,15 +249,17 @@ class AniList:
         self.min_interval = min_interval
         self._last_call = 0.0
         self._user_id = None
+        self._lock = threading.RLock()  # shared by the sync loop and the MCP endpoint
 
     def _gql(self, query, variables=None):
-        wait = self.min_interval - (time.time() - self._last_call)
-        if wait > 0:
-            time.sleep(wait)
-        self._last_call = time.time()
-        res = _request("POST", self.URL, headers={
-            "Authorization": f"Bearer {self.token}", "Accept": "application/json",
-        }, body={"query": query, "variables": variables or {}})
+        with self._lock:
+            wait = self.min_interval - (time.time() - self._last_call)
+            if wait > 0:
+                time.sleep(wait)
+            self._last_call = time.time()
+            res = _request("POST", self.URL, headers={
+                "Authorization": f"Bearer {self.token}", "Accept": "application/json",
+            }, body={"query": query, "variables": variables or {}})
         if res.get("errors"):
             raise HttpError(400, json.dumps(res["errors"]))
         return res["data"]
@@ -229,7 +275,7 @@ class AniList:
               MediaListCollection(userId: $userId, type: MANGA) {
                 lists { entries {
                   mediaId status progress progressVolumes score(format: POINT_100)
-                  media { title { romaji english } chapters }
+                  media { title { romaji english } chapters genres }
                 } }
               }
             }""", {"userId": self.user_id()})
@@ -243,6 +289,7 @@ class AniList:
                     "score": int(e["score"] or 0),
                     "titles": [t for t in (e["media"]["title"]["romaji"], e["media"]["title"]["english"]) if t],
                     "chapters": e["media"]["chapters"],
+                    "genres": e["media"].get("genres") or [],
                 }
         return out
 

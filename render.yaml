@@ -21,6 +21,9 @@ services:
         value: "false"
       - key: SYNC_API_KEY
         generateValue: true
+      # Secret for the MCP endpoint Claude connects to (see sync-server/README.md, "Use it from Claude")
+      - key: MCP_SECRET
+        generateValue: true
       - key: MANGADEX_USERNAME
         sync: false
       - key: MANGADEX_PASSWORD
