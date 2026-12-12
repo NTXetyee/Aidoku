@@ -1,7 +1,8 @@
 name: Attach IPA to release
 
-# Copies the IPA from a finished "Build and upload nightly ipa" run onto a GitHub release
-# (the release is created if it doesn't exist yet).
+# Copies the IPA from a finished "Build and upload nightly ipa" run onto a GitHub release.
+# The release is created if it doesn't exist yet, with notes from .github/release-notes/<tag>.md
+
 on:
   workflow_dispatch:
     inputs:
@@ -11,6 +12,9 @@ on:
       tag:
         description: "Release tag, e.g. v0.9.1-ntx.1"
         required: true
+      title:
+        description: "Release title (defaults to the tag)"
+        required: false
 
 permissions:
   contents: write
@@ -20,6 +24,9 @@ jobs:
   release:
     runs-on: ubuntu-latest
     steps:
+      - uses: actions/checkout@v4
+        with:
+          sparse-checkout: .github/release-notes
       - uses: actions/download-artifact@v4
         with:
           run-id: ${{ inputs.run_id }}
@@ -31,7 +38,11 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ inputs.tag }}
+          TITLE: ${{ inputs.title || inputs.tag }}
         run: |
+          notes=".github/release-notes/$TAG.md"
+          [ -f "$notes" ] || { notes="$RUNNER_TEMP/empty.md"; : > "$notes"; }
           gh release view "$TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1 \
-            || gh release create "$TAG" --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --title "$TAG" --notes ""
+            || gh release create "$TAG" --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" \
+                 --title "$TITLE" --notes-file "$notes" --latest
           gh release upload "$TAG" dist/*.ipa --repo "$GITHUB_REPOSITORY" --clobber
