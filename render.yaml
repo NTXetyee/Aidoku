@@ -1,0 +1,33 @@
+# Render Blueprint for the MangaDex <-> AniList sync hub (see sync-server/README.md).
+services:
+  - type: web
+    name: aidoku-sync
+    runtime: python
+    plan: free
+    rootDir: sync-server
+    buildCommand: "true"
+    startCommand: python app.py
+    healthCheckPath: /health
+    autoDeploy: true
+    buildFilter:
+      paths:
+        - sync-server/**
+    envVars:
+      - key: PYTHON_VERSION
+        value: "3.12.8"
+      - key: SYNC_INTERVAL_SECONDS
+        value: "60"
+      - key: DRY_RUN
+        value: "false"
+      - key: SYNC_API_KEY
+        generateValue: true
+      - key: MANGADEX_USERNAME
+        sync: false
+      - key: MANGADEX_PASSWORD
+        sync: false
+      - key: MANGADEX_CLIENT_ID
+        sync: false
+      - key: MANGADEX_CLIENT_SECRET
+        sync: false
+      - key: ANILIST_TOKEN
+        sync: false

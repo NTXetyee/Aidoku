@@ -30,9 +30,11 @@ actor TrackerManager {
     static let shikimori = ShikimoriTracker()
     /// An instance of the Bangumi tracker.
     static let bangumi = BangumiTracker()
+    /// An instance of the MangaDex tracker.
+    static let mangadex = MangaDexTracker()
 
     /// An array of the available trackers.
-    static let trackers: [Tracker] = [komga, kavita, suwayomi, anilist, myanimelist, mangabaka, shikimori, bangumi]
+    static let trackers: [Tracker] = [komga, kavita, suwayomi, anilist, mangadex, myanimelist, mangabaka, shikimori, bangumi]
 
     /// A boolean indicating if there is a tracker that is currently logged in.
     static var hasAvailableTrackers: Bool {
@@ -49,6 +51,8 @@ actor TrackerManager {
     }
     private var trackingState: TrackingState
     private var pageUpdateTask: Task<(), Never>?
+    /// Manga that auto-linking already tried this launch, so a failed lookup isn't repeated on every chapter.
+    private var autoLinkAttempted: Set<MangaIdentifier> = []
 
     init() {
         self.trackingState = UserDefaults.standard.data(forKey: "Tracker.pageTrackingState")
@@ -530,6 +534,76 @@ actor TrackerManager {
                 }
             }
         }
+        await autoLinkMangaDexAndAniList(manga: manga)
+    }
+
+    /// Links MangaDex and AniList to a manga if they aren't linked yet.
+    ///
+    /// The MangaDex entry is the manga itself on a MangaDex source, otherwise a MangaDex search
+    /// result with exactly the same title. AniList is linked through MangaDex's own AniList link,
+    /// so there is no guessing on that side.
+    func autoLinkMangaDexAndAniList(manga: AidokuRunner.Manga, force: Bool = false) async {
+        guard AppSettings.tracking.autoLinkMangaDex.get() else { return }
+        let mangadex = Self.mangadex
+        let anilist = Self.anilist
+        guard mangadex.isLoggedIn || anilist.isLoggedIn else { return }
+        guard force || !autoLinkAttempted.contains(manga.identifier) else { return }
+        autoLinkAttempted.insert(manga.identifier)
+
+        let mangaId = manga.identifier
+        let tracks: [TrackItem] = await CoreDataManager.shared.container.performBackgroundTask { context in
+            CoreDataManager.shared.getTracks(mangaId: mangaId, context: context).map { $0.toItem() }
+        }
+        let mangadexTrack = tracks.first { $0.trackerId == mangadex.id }
+        let needsMangaDex = mangadex.isLoggedIn && mangadexTrack == nil
+        let needsAniList = anilist.isLoggedIn && !tracks.contains { $0.trackerId == anilist.id }
+        guard needsMangaDex || needsAniList else { return }
+
+        let match: MangaDexManga? = if let mangadexTrack {
+            try? await mangadex.api.getManga(id: mangadexTrack.id)
+        } else {
+            await mangadex.findMatch(for: manga)
+        }
+        guard let match else {
+            LogManager.logger.info("Auto-link: no MangaDex match for \(manga.title)")
+            return
+        }
+
+        if needsMangaDex {
+            await register(
+                tracker: mangadex,
+                manga: manga,
+                item: TrackSearchItem(id: match.id, title: match.title, tracked: false)
+            )
+        }
+        if needsAniList, let aniListId = match.aniListId {
+            await register(
+                tracker: anilist,
+                manga: manga,
+                item: TrackSearchItem(id: String(aniListId), title: match.title, tracked: false)
+            )
+        }
+    }
+
+    /// Runs auto-linking for every manga in the library. Returns how many were checked.
+    func autoLinkLibrary() async -> Int {
+        let library: [AidokuRunner.Manga] = await CoreDataManager.shared.container.performBackgroundTask { context in
+            CoreDataManager.shared.getLibraryManga(context: context).compactMap { $0.manga?.toNewManga() }
+        }
+        for manga in library {
+            await autoLinkMangaDexAndAniList(manga: manga, force: true)
+        }
+        return library.count
+    }
+
+    /// Auto-links a manga from its identifier, using the stored manga details.
+    func autoLinkMangaDexAndAniList(mangaId: MangaIdentifier) async {
+        guard AppSettings.tracking.autoLinkMangaDex.get(), !autoLinkAttempted.contains(mangaId) else { return }
+        let manga = await CoreDataManager.shared.container.performBackgroundTask { context in
+            CoreDataManager.shared.getManga(mangaId: mangaId, context: context)?.toNewManga()
+        }
+        guard let manga else { return }
+        await autoLinkMangaDexAndAniList(manga: manga)
     }
 }
 

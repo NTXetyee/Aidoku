@@ -23,6 +23,10 @@ struct SettingsTrackingView: View {
     @State private var logoutTrackerName: String?
     @State private var showLogoutAlert = false
 
+    @State private var credentialTracker: CredentialTracker?
+    @State private var linkingLibrary = false
+    @State private var linkLibraryResult: String?
+
     private let iconSize: CGFloat = 42
     private let iconCornerRadius: CGFloat = 42 * 0.225
 
@@ -53,6 +57,39 @@ struct SettingsTrackingView: View {
                 ))
             } footer: {
                 Text(NSLocalizedString("AUTO_SYNC_HISTORY_INFO"))
+            }
+
+            Section {
+                SettingView(setting: .init(
+                    key: AppSettings.tracking.autoLinkMangaDex.key,
+                    title: "Auto-link MangaDex & AniList",
+                    value: .toggle(.init())
+                ))
+                Button {
+                    linkingLibrary = true
+                    Task {
+                        let count = await TrackerManager.shared.autoLinkLibrary()
+                        linkingLibrary = false
+                        linkLibraryResult = "Checked \(count) titles. Titles with no exact match can still be linked by hand."
+                    }
+                } label: {
+                    HStack {
+                        Text("Link Library Now")
+                        Spacer()
+                        if linkingLibrary {
+                            ProgressView().progressViewStyle(.circular)
+                        }
+                    }
+                }
+                .disabled(linkingLibrary || !(TrackerManager.mangadex.isLoggedIn || TrackerManager.anilist.isLoggedIn))
+            } header: {
+                Text("Sync")
+            } footer: {
+                Text(linkLibraryResult ?? """
+                    Titles you read or add to your library are linked to MangaDex (from the MangaDex source, \
+                    or an exact title match) and to the AniList entry MangaDex points to, \
+                    so chapters, status and scores reach both.
+                    """)
             }
 
             Section(NSLocalizedString("TRACKERS")) {
@@ -178,6 +215,20 @@ struct SettingsTrackingView: View {
         } message: {
             Text(NSLocalizedString("TRACKER_LOGOUT_INFO"))
         }
+        .sheet(isPresented: Binding(
+            get: { credentialTracker != nil },
+            set: { if !$0 { credentialTracker = nil } }
+        )) {
+            if let tracker = credentialTracker {
+                CredentialLoginView(tracker: tracker) {
+                    credentialTracker = nil
+                    if let index = trackers.firstIndex(where: { $0.id == tracker.id }) {
+                        trackers[index] = tracker
+                    }
+                    NotificationCenter.default.post(name: .updateTrackers, object: nil)
+                }
+            }
+        }
         .onReceive(NotificationCenter.default.publisher(for: .updateSourceList)) { _ in
             Task {
                 await loadEnhancedTrackerSources()
@@ -187,7 +238,7 @@ struct SettingsTrackingView: View {
             guard !loadedData else { return }
 
             for tracker in trackers {
-                guard let oauthTracker = tracker as? OAuthTracker else { return }
+                guard let oauthTracker = tracker as? OAuthTracker else { continue }
                 await oauthTracker.oauthClient.loadTokens()
                 let needsRelogin = await oauthTracker.oauthClient.tokens?.askedForRefresh == true
                 if needsRelogin {
@@ -300,6 +351,10 @@ extension SettingsTrackingView {
     }
 
     func login(to tracker: Tracker) async {
+        if let tracker = tracker as? CredentialTracker {
+            credentialTracker = tracker
+            return
+        }
         if let tracker = tracker as? OAuthTracker {
             guard let url = await tracker.getAuthenticationUrl() else { return }
             let session = ASWebAuthenticationSession(url: url, callbackURLScheme: "aidoku") { callbackURL, error in

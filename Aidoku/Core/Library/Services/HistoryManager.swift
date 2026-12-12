@@ -110,6 +110,8 @@ extension HistoryManager {
         )
         Task {
             if AppSettings.tracking.updateAfterReading.get() {
+                // link MangaDex and AniList first, so this chapter is sent to them too
+                await TrackerManager.shared.autoLinkMangaDexAndAniList(mangaId: mangaId)
                 // update tracker with chapter with largest number
                 if let maxChapter = chapters.max(by: { $0.chapterNumber ?? 0 < $1.chapterNumber ?? 0 }) {
                     await TrackerManager.shared.setCompleted(
