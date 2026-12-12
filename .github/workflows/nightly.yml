@@ -1,11 +1,18 @@
 name: Build and upload nightly ipa
 
-on: [push, workflow_dispatch]
+on:
+  push:
+  workflow_dispatch:
+    inputs:
+      runner:
+        description: "Runner image (e.g. macos-26, macos-15-intel when the arm64 pool is out of capacity)"
+        required: false
+        default: macos-26
 
 jobs:
   build:
     # github-hosted mac (no Xcode 27 there yet, so the fork sticks to APIs from the iOS 26 SDK)
-    runs-on: macos-26
+    runs-on: ${{ inputs.runner || 'macos-26' }}
     steps:
       - uses: actions/checkout@v7
       - name: Set up Xcode
@@ -13,7 +20,9 @@ jobs:
         with:
           xcode-version: "26.6"
       - name: Show Xcode version
-        run: xcodebuild -version && xcrun --sdk iphoneos --show-sdk-version
+        run: |
+          ls -d /Applications/Xcode*.app || true
+          xcodebuild -version && xcrun --sdk iphoneos --show-sdk-version
       - name: Install Xcode platforms
         run: |
           xcrun simctl list > /dev/null # fixes next command sometimes failing
