@@ -56,6 +56,7 @@ actor TrackerManager {
     /// Manga whose read progress couldn't be sent to a tracker (e.g. while offline).
     private var pendingPushes: Set<MangaIdentifier>
     private var lastAppOpenSync = Date.distantPast
+    private var syncTask: Task<Int, Never>?
 
     init() {
         self.trackingState = UserDefaults.standard.data(forKey: "Tracker.pageTrackingState")
@@ -855,18 +856,38 @@ extension TrackerManager {
     /// Called when the app opens or comes back to the foreground: checks tracker logins, sends
     /// anything queued while offline, then pulls progress made on other devices and sites.
     func syncOnAppOpen() async {
-        guard Date().timeIntervalSince(lastAppOpenSync) > 120 else { return }
-        lastAppOpenSync = Date()
+        // a sync interrupted by leaving the app simply continues; a finished one isn't repeated within 2 minutes
+        guard syncTask != nil || Date().timeIntervalSince(lastAppOpenSync) > 120 else { return }
+        await syncNow(pull: AppSettings.tracking.syncOnAppOpen.get())
+    }
 
-        if Self.mangadex.isLoggedIn {
-            await Self.mangadex.api.checkLogin()
+    /// Runs a full sync now (Sync Now button, pull to refresh, app open), or joins the one already running.
+    /// Returns how many titles were added to the library.
+    @discardableResult
+    func syncNow(pull: Bool = true) async -> Int {
+        if let syncTask {
+            return await syncTask.value
         }
-        await flushPendingPushes()
+        let task = Task { () -> Int in
+            // keep going for a while if the app is put in the background mid-sync;
+            // if iOS suspends it anyway, the task resumes where it was when the app comes back
+            let background = await BackgroundActivity.begin(name: "Tracker sync")
+            defer { Task { await background.end() } }
 
-        guard AppSettings.tracking.syncOnAppOpen.get() else { return }
-        await pullAniListProgress()
-        await pullMangaDexReadChapters()
-        await mirrorMangaDexLists()
+            if Self.mangadex.isLoggedIn {
+                await Self.mangadex.api.checkLogin()
+            }
+            await flushPendingPushes()
+            guard pull else { return 0 }
+            await pullAniListProgress()
+            await pullMangaDexReadChapters()
+            return await mirrorMangaDexLists()
+        }
+        syncTask = task
+        let added = await task.value
+        syncTask = nil
+        lastAppOpenSync = Date()
+        return added
     }
 
     private func allTrackItems(trackerId: String) async -> [TrackItem] {
@@ -953,15 +974,33 @@ extension TrackerManager {
 
     /// Puts every library title linked to MangaDex in the category of its MangaDex list.
     /// Only these six categories are touched; any other categories a title is in are kept.
-    func mirrorMangaDexLists() async {
+    @discardableResult
+    func mirrorMangaDexLists() async -> Int {
         let mangadex = Self.mangadex
-        guard mangadex.isLoggedIn, AppSettings.tracking.mirrorMangaDexLists.get() else { return }
-        guard let statuses = try? await mangadex.api.getAllStatuses() else { return }
+        guard mangadex.isLoggedIn, AppSettings.tracking.mirrorMangaDexLists.get() else { return 0 }
+        guard let statuses = try? await mangadex.api.getAllStatuses() else { return 0 }
 
+        await applyMangaDexCategories(statuses: statuses)
+
+        var added = 0
         if AppSettings.tracking.importMangaDexFollows.get() {
-            await importMangaDexFollows(statuses: statuses)
+            // import in small batches and sort each batch into its category right away,
+            // so the library fills in while the import runs
+            var attempted: Set<String> = []
+            while true {
+                let batch = await importMangaDexFollows(statuses: statuses, limit: 10, attempted: &attempted)
+                added += batch.added
+                if batch.added > 0 {
+                    await applyMangaDexCategories(statuses: statuses)
+                }
+                if batch.processed == 0 { break }
+            }
         }
+        return added
+    }
 
+    private func applyMangaDexCategories(statuses: [String: String]) async {
+        let mangadex = Self.mangadex
         let items = await allTrackItems(trackerId: mangadex.id)
         let mapping = Dictionary(uniqueKeysWithValues: Self.mangaDexListCategories.map { ($0.status, $0.category) })
         let statusCategories = Set(mapping.values)
@@ -1002,21 +1041,30 @@ extension TrackerManager {
     /// Each title is searched for on the primary source chosen in settings and added from there when
     /// a result has exactly the same title (any of MangaDex's alternative titles counts). Otherwise it
     /// is added from the MangaDex source, if installed. Titles found nowhere are retried after a week.
-    private func importMangaDexFollows(statuses: [String: String]) async {
+    private func importMangaDexFollows(
+        statuses: [String: String],
+        limit: Int,
+        attempted: inout Set<String>
+    ) async -> (added: Int, processed: Int) {
         let sources = await SourceManager.shared.getLoadedSources()
         let mangaDexSource = sources.first { MangaDexTracker.isMangaDexSource($0.key) }
         let primaryKey = AppSettings.tracking.primarySource.get()
         let primarySource = primaryKey.isEmpty ? nil : sources.first { $0.key == primaryKey }
-        guard primarySource != nil || mangaDexSource != nil else { return }
+        guard primarySource != nil || mangaDexSource != nil else { return (0, 0) }
 
         let linked = Set(await allTrackItems(trackerId: Self.mangadex.id).map(\.id))
         var skipped = UserDefaults.standard.dictionary(forKey: "Tracker.mangadexImportSkipped") as? [String: Date] ?? [:]
         let missing = statuses.keys.filter { key in
-            !linked.contains(key) && (skipped[key].map { Date().timeIntervalSince($0) > 7 * 24 * 3600 } ?? true)
+            !linked.contains(key) && !attempted.contains(key)
+                && (skipped[key].map { Date().timeIntervalSince($0) > 7 * 24 * 3600 } ?? true)
         }
 
-        // a few per run, so a large follow list doesn't stall the app
-        for mangaDexId in missing.prefix(20) {
+        var added = 0
+        let batch = Array(missing.prefix(limit))
+        attempted.formUnion(batch)
+        defer { UserDefaults.standard.set(skipped, forKey: "Tracker.mangadexImportSkipped") }
+
+        for mangaDexId in batch {
             guard let details = try? await Self.mangadex.api.getManga(id: mangaDexId) else { continue }
 
             var manga: AidokuRunner.Manga?
@@ -1038,10 +1086,11 @@ extension TrackerManager {
                 // link the known MangaDex id below, instead of auto-linking guessing by title
                 autoLinkAttempted.insert(manga.identifier)
                 await MangaManager.shared.addToLibrary(manga: manga, fetchMangaDetails: true)
+                added += 1
             }
             await link(manga: manga, to: details)
         }
-        UserDefaults.standard.set(skipped, forKey: "Tracker.mangadexImportSkipped")
+        return (added, batch.count)
     }
 
     /// The first search result on a source whose title exactly matches one of the given titles.

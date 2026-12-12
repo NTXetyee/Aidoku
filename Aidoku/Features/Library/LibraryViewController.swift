@@ -660,6 +660,13 @@ extension LibraryViewController {
     }
 
     @objc func updateLibraryRefresh(refreshControl: UIRefreshControl? = nil) {
+        // pull to refresh also syncs MangaDex / AniList (lists, follows, chapters read elsewhere)
+        if refreshControl != nil {
+            Task {
+                await TrackerManager.shared.syncNow()
+            }
+        }
+
         let isBlockedByNoWifi = AppSettings.library.updateOnlyOnWifi.get() && Reachability.getConnectionType() != .wifi
 
         Task {

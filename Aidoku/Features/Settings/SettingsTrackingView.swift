@@ -27,6 +27,7 @@ struct SettingsTrackingView: View {
     @State private var allSources: [AidokuRunner.Source] = []
     @State private var primarySourceKey = AppSettings.tracking.primarySource.get()
     @State private var linkingLibrary = false
+    @State private var syncing = false
     @State private var linkLibraryResult: String?
 
     private let iconSize: CGFloat = 42
@@ -96,6 +97,25 @@ struct SettingsTrackingView: View {
                         Text(source.name).tag(source.key)
                     }
                 }
+                Button {
+                    syncing = true
+                    Task {
+                        let added = await TrackerManager.shared.syncNow()
+                        syncing = false
+                        linkLibraryResult = added > 0
+                            ? "Sync finished: added \(added) title\(added == 1 ? "" : "s") to your library."
+                            : "Sync finished."
+                    }
+                } label: {
+                    HStack {
+                        Text("Sync Now")
+                        Spacer()
+                        if syncing {
+                            ProgressView().progressViewStyle(.circular)
+                        }
+                    }
+                }
+                .disabled(syncing || !(TrackerManager.mangadex.isLoggedIn || TrackerManager.anilist.isLoggedIn))
                 Button {
                     linkingLibrary = true
                     Task {
