@@ -210,7 +210,7 @@ class SearchTests(ToolsTestCase):
         call = [c for c in self.md.calls if c[0] == "search"][0]
         self.assertEqual(call[3]["included_tags"], ["t-act"])
         self.assertEqual(call[3]["order"], {"followedCount": "desc"})
-        self.assertEqual(call[3]["content_ratings"], ("safe", "suggestive"))
+        self.assertIsNone(call[3]["content_ratings"])  # client default: every rating
         by_id = {r["mangadex_id"]: r for r in res["results"]}
         self.assertEqual(by_id[A]["my_status"], "reading")
         self.assertIsNone(by_id[C]["my_status"])

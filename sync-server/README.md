@@ -72,7 +72,7 @@ actions.
 | --- | --- |
 | `get_lists` | Your titles grouped by status (MangaDex statuses, plus AniList entries not followed on MangaDex), with MangaDex/AniList ids, chapters read, your score (1–10) and tags. Cached for 5 minutes. |
 | `get_title` | One title: description, genres/themes, publication status, demographic, year, community rating, AniList link, and your status, progress and score. |
-| `search_manga` | Search MangaDex by title and/or tags (e.g. `Romance` + `Isekai`), filter by demographic/status/content rating, sort by popularity or rating, and optionally hide what you already have. |
+| `search_manga` | Search MangaDex by title and/or tags (e.g. `Romance` + `Isekai`), filter by demographic/status/content rating (all ratings by default), sort by popularity or rating, and optionally hide what you already have. |
 | `add_to_plan_to_read` | Sets the title to `plan_to_read` on MangaDex and `PLANNING` on AniList (if linked). Refuses titles you're reading, re-reading or have completed unless you explicitly confirm. Aidoku puts it in "Plan to Read" the next time it opens. |
 | `set_status` | Sets any status (reading, completed, on hold, dropped, …) on both sites. |
 | `rate` | Sets your 1–10 score on MangaDex, and on AniList if the title is on your list. |
