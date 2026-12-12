@@ -13,7 +13,8 @@ struct TrackingSettings: Sendable {
             autoLinkMangaDex,
             syncOnAppOpen,
             mirrorMangaDexLists,
-            importMangaDexFollows
+            importMangaDexFollows,
+            primarySource
         ]
     }
 
@@ -23,4 +24,6 @@ struct TrackingSettings: Sendable {
     let syncOnAppOpen = SettingsKey<Bool>("Tracking.syncOnAppOpen", default: true)
     let mirrorMangaDexLists = SettingsKey<Bool>("Tracking.mirrorMangaDexLists", default: true)
     let importMangaDexFollows = SettingsKey<Bool>("Tracking.importMangaDexFollows", default: false)
+    /// Source that titles imported from MangaDex are added from. Empty means the MangaDex source.
+    let primarySource = SettingsKey<String>("Tracking.primarySource", default: "")
 }

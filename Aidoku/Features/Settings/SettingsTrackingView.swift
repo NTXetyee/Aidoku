@@ -24,6 +24,8 @@ struct SettingsTrackingView: View {
     @State private var showLogoutAlert = false
 
     @State private var credentialTracker: CredentialTracker?
+    @State private var allSources: [AidokuRunner.Source] = []
+    @State private var primarySourceKey = AppSettings.tracking.primarySource.get()
     @State private var linkingLibrary = false
     @State private var linkLibraryResult: String?
 
@@ -80,6 +82,20 @@ struct SettingsTrackingView: View {
                     title: "Add MangaDex Follows to Library",
                     value: .toggle(.init())
                 ))
+                Picker("Primary Source", selection: Binding(
+                    get: { primarySourceKey },
+                    set: { key in
+                        primarySourceKey = key
+                        UserDefaults.standard.set(key, forKey: AppSettings.tracking.primarySource.key)
+                        // titles not found on the previous source get another try
+                        UserDefaults.standard.removeObject(forKey: "Tracker.mangadexImportSkipped")
+                    }
+                )) {
+                    Text("MangaDex").tag("")
+                    ForEach(allSources.filter { !MangaDexTracker.isMangaDexSource($0.key) }) { source in
+                        Text(source.name).tag(source.key)
+                    }
+                }
                 Button {
                     linkingLibrary = true
                     Task {
@@ -107,7 +123,8 @@ struct SettingsTrackingView: View {
                     and opening Aidoku pulls in chapters read elsewhere. With MangaDex Lists as Categories, \
                     linked titles sit in Reading, Plan to Read, Completed, On Hold, Dropped or Re-reading \
                     to match MangaDex, and moving a title between them changes its MangaDex status. \
-                    Adding follows needs the MangaDex source installed.
+                    Follows are added from the primary source when it has the same title, \
+                    otherwise from the MangaDex source.
                     """)
             }
 
@@ -310,6 +327,7 @@ extension SettingsTrackingView {
         var kavitaSources: [AidokuRunner.Source] = []
         var suwayomiSources: [AidokuRunner.Source] = []
         let allSources = await SourceManager.shared.getLoadedSources()
+        self.allSources = allSources.sorted { $0.name.localizedCaseInsensitiveCompare($1.name) == .orderedAscending }
         for source in allSources {
             if source.key.hasPrefix(KomgaSourceRunner.sourceKeyPrefix) {
                 komgaSources.append(source)
