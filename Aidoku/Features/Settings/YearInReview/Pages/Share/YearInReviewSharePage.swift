@@ -70,7 +70,15 @@ struct YearInReviewSharePage: View {
             .frame(maxWidth: 560)
             .disabled(images.isEmpty)
         }
-        .alert(NSLocalizedString("YEAR_IN_REVIEW_SHARE_ERROR"), item: $shareError) { _ in
+        // alert(_:item:) is iOS 27 SDK only, so use isPresented to build with Xcode 26
+        .alert(
+            NSLocalizedString("YEAR_IN_REVIEW_SHARE_ERROR"),
+            isPresented: Binding(
+                get: { shareError != nil },
+                set: { if !$0 { shareError = nil } }
+            ),
+            presenting: shareError
+        ) { _ in
             Button(NSLocalizedString("OK"), role: .cancel) {}
         } message: { error in
             Text(verbatim: error)
