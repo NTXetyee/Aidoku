@@ -76,14 +76,16 @@ class SyncTests(unittest.TestCase):
     def syncer(self):
         return Syncer(self.md, self.al)
 
-    def test_mangadex_reading_creates_anilist_entry_with_chapters_and_score(self):
+    def test_mangadex_reading_creates_anilist_entry_without_chapters(self):
         self.md.statuses["m1"] = "reading"
         self.md.links["m1"] = 101
         self.md.aggs["m1"] = chapters(20)
         self.md.read["m1"] = {"c1", "c2", "c3-alt"}
         self.md.rating_store["m1"] = 8
         self.syncer().run()
-        self.assertEqual(self.al.entries[101]["progress"], 3)
+        # status and score are synced, chapter progress is never written to AniList
+        self.assertEqual(self.al.entries[101]["progress"], 0)
+        self.assertFalse([c for c in self.al.calls if c[3] is not None])
         self.assertEqual(self.al.entries[101]["status"], "CURRENT")
         self.assertEqual(self.al.entries[101]["score"], 80)
 

@@ -2,8 +2,9 @@
 
 Rules
 -----
-* Chapters: progress only moves forward. Whichever side has read further wins, so a chapter
-  read anywhere (Aidoku, the MangaDex site, the AniList app) ends up on both.
+* Chapters: AniList -> MangaDex only. Chapters you log on AniList are marked read on MangaDex, but
+  MangaDex progress is not copied to AniList (every AniList progress update posts to its activity
+  feed, so it is updated by hand).
 * Status and score: the side that changed since the last run wins. When both changed, or on
   the very first run when there is nothing to compare against, MangaDex wins.
 * Removing a title on one side is respected: it is not re-added from the other side.
@@ -205,9 +206,9 @@ class Syncer:
             (ch["number"] for ch in chapters if ch["number"] is not None and md_read & set(ch["ids"])),
             default=0,
         )
-        if math.floor(md_progress) > al_progress:
-            al_update["progress"] = math.floor(md_progress)
-        elif al_progress > md_progress:
+        # Chapter progress is never written to AniList automatically (each update shows up in the AniList
+        # activity feed); it is set by hand in Aidoku. AniList progress is still marked read on MangaDex.
+        if al_progress > md_progress:
             missing = [
                 ch["id"] for ch in chapters
                 if ch["number"] is not None and ch["number"] <= al_progress and not (md_read & set(ch["ids"]))
@@ -229,8 +230,6 @@ class Syncer:
                 target = al_status if (al_changed and not md_changed) else md_status
         if target and target != al_status:
             al_update["status"] = MD_TO_AL[target]
-        elif not al_status and al_update.get("progress"):
-            al_update["status"] = "CURRENT"
         new_md_status = md_status
         if target and target != md_status:
             if self._act(report, f"MangaDex {label}: status {md_status} -> {target}",

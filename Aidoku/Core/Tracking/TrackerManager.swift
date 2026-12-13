@@ -84,6 +84,9 @@ actor TrackerManager {
         for item in trackItems {
             guard
                 skipTracker?.id != item.trackerId,
+                // AniList is only updated by hand from the manga's tracking sheet: an update per chapter
+                // floods the AniList activity feed
+                item.trackerId != Self.anilist.id,
                 let tracker = Self.getTracker(id: item.trackerId),
                 !(tracker is PageTracker),
                 tracker.isLoggedIn
