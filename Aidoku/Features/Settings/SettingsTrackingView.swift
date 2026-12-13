@@ -26,6 +26,9 @@ struct SettingsTrackingView: View {
     @State private var credentialTracker: CredentialTracker?
     @State private var allSources: [AidokuRunner.Source] = []
     @State private var primarySourceKey = AppSettings.tracking.primarySource.get()
+    @State private var importFollows = ImportFollowsMode(
+        rawValue: AppSettings.tracking.importFollows.get()
+    ) ?? .off
     @State private var linkingLibrary = false
     @State private var syncing = false
     @State private var linkLibraryResult: String?
@@ -73,18 +76,26 @@ struct SettingsTrackingView: View {
                     title: "Sync When Opening Aidoku",
                     value: .toggle(.init())
                 ))
-                SettingView(setting: .init(
-                    key: AppSettings.tracking.importMangaDexFollows.key,
-                    title: "Add MangaDex Follows to Library",
-                    value: .toggle(.init())
-                ))
-                Picker("Primary Source", selection: Binding(
+                Picker("Add Follows to Library", selection: Binding(
+                    get: { importFollows },
+                    set: { mode in
+                        importFollows = mode
+                        UserDefaults.standard.set(mode.rawValue, forKey: AppSettings.tracking.importFollows.key)
+                    }
+                )) {
+                    ForEach(ImportFollowsMode.allCases, id: \.self) { mode in
+                        Text(mode.title).tag(mode)
+                    }
+                }
+                Picker("Preferred Source", selection: Binding(
                     get: { primarySourceKey },
                     set: { key in
                         primarySourceKey = key
                         UserDefaults.standard.set(key, forKey: AppSettings.tracking.primarySource.key)
                         // titles not found on the previous source get another try
-                        UserDefaults.standard.removeObject(forKey: "Tracker.mangadexImportSkipped")
+                        for tracker in [TrackerManager.anilist.id, TrackerManager.mangadex.id] {
+                            UserDefaults.standard.removeObject(forKey: TrackerManager.importSkippedKey(tracker))
+                        }
                     }
                 )) {
                     Text("MangaDex").tag("")
@@ -135,11 +146,11 @@ struct SettingsTrackingView: View {
                     Titles you read or add to your library are linked to MangaDex (from the MangaDex source, \
                     or an exact title match) and to the AniList entry MangaDex points to, \
                     so chapters, status and scores reach both. Updates made offline are sent later, \
-                    and opening Aidoku pulls in chapters read elsewhere. With MangaDex Lists as Categories, \
-                    linked titles sit in Reading, Plan to Read, Completed, On Hold, Dropped or Re-reading \
-                    to match MangaDex, and moving a title between them changes its MangaDex status. \
-                    Follows are added from the primary source when it has the same title, \
-                    otherwise from the MangaDex source.
+                    and opening Aidoku pulls in chapters read elsewhere. \
+                    Add Follows to Library brings titles from your AniList and MangaDex lists \
+                    (only Plan to Read, or everything) into the library from the preferred source \
+                    when it has the same title, linked only to the list they came from. \
+                    A removed title isn't added back.
                     """)
             }
 

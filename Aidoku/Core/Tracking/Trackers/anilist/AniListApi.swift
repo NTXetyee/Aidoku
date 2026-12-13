@@ -84,6 +84,32 @@ extension AniListApi {
         return result
     }
 
+    /// Every manga on the user's lists (or only Planning), with its titles (English first).
+    func getListEntries(planningOnly: Bool) async throws -> [(id: Int, titles: [String])] {
+        guard let userId = await getUser()?.id else {
+            throw AniListTrackerError.getStateFailed
+        }
+        let response: GraphQLResponse<AniListListEntriesResponse> = try await request(
+            GraphQLVariableQuery(
+                query: AniListQueries.listEntriesQuery(statusFilter: planningOnly ? ", status: PLANNING" : ""),
+                variables: AniListProgressVars(userId: userId)
+            )
+        )
+        guard let collection = response.data?.MediaListCollection else {
+            throw AniListTrackerError.getStateFailed
+        }
+        var result: [(id: Int, titles: [String])] = []
+        for list in collection.lists ?? [] {
+            for entry in list.entries ?? [] {
+                let title = entry.media?.title
+                let titles = [title?.english, title?.romaji, title?.native].compactMap { $0 }
+                    + (entry.media?.synonyms ?? [])
+                result.append((entry.mediaId, titles.filter { !$0.isEmpty }))
+            }
+        }
+        return result
+    }
+
     func getUser() async -> User? {
         let response: GraphQLResponse<AniListViewerResponse>? = try? await request(
             GraphQLQuery(query: AniListQueries.viewerQuery)
