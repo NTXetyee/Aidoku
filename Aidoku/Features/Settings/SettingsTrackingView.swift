@@ -117,9 +117,9 @@ struct SettingsTrackingView: View {
                         primarySourceKey = key
                         UserDefaults.standard.set(key, forKey: AppSettings.tracking.primarySource.key)
                         // titles not found on the previous source get another try
-                        UserDefaults.standard.removeObject(
-                            forKey: TrackerManager.importSkippedKey(TrackerManager.anilist.id)
-                        )
+                        for tracker in TrackerManager.trackers {
+                            UserDefaults.standard.removeObject(forKey: TrackerManager.importSkippedKey(tracker.id))
+                        }
                     }
                 )) {
                     Text("Not Set").tag("")
@@ -128,15 +128,16 @@ struct SettingsTrackingView: View {
                     }
                 }
             } header: {
-                Text("Your AniList")
+                Text("Your Tracker Lists")
             } footer: {
                 Text("""
-                    Add to Library puts titles from your AniList into your library: only the ones marked \
-                    Plan to Read, or your whole list. Each one is searched for on the source picked in \
-                    Find Titles On and added from there when the source has exactly the same title; \
-                    nothing is added until a source is picked. Titles it doesn't have are tried again \
-                    a week later. Added titles are linked to AniList, and a title you remove from your \
-                    library isn't added back. This runs whenever the library refreshes.
+                    Add to Library puts titles from your lists on AniList, MyAnimeList, Shikimori, \
+                    Bangumi and MangaBaka into your library: only the ones marked Plan to Read, or your \
+                    whole list. Each one is searched for on the source picked in Find Titles On and added \
+                    from there when the source has exactly the same title; nothing is added until a source \
+                    is picked. Titles it doesn't have are tried again a week later. Added titles are linked \
+                    only to the tracker they came from, and a title you remove from your library isn't \
+                    added back. This runs whenever the library refreshes.
                     """)
             }
 

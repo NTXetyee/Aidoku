@@ -851,9 +851,15 @@ extension TrackerManager {
             defer { Task { await background.end() } }
 
             await flushPendingPushes()
-            let added = await importFollowsIfEnabled()
-            await pullAniListProgress()
-            await pullOtherTrackersProgress()
+            var added = 0
+            // one list request per tracker feeds both the import and the progress pull
+            for tracker in Self.trackers where tracker.isLoggedIn {
+                guard let listTracker = tracker as? ListTracker,
+                      let entries = try? await listTracker.getListEntries()
+                else { continue }
+                added += await importFollows(from: tracker, entries: entries)
+                await pullProgress(from: tracker, entries: entries)
+            }
             return added
         }
         syncTask = task
@@ -870,36 +876,19 @@ extension TrackerManager {
         }
     }
 
-    /// Marks chapters read locally up to each title's progress on the trackers without a bulk
-    /// progress request (one request per linked title).
-    private func pullOtherTrackersProgress() async {
-        let trackers = Self.trackers.filter {
-            $0.isLoggedIn && !($0 is EnhancedTracker) && !($0 is PageTracker)
-                && $0.id != Self.anilist.id
-        }
-        for tracker in trackers {
-            for item in await allTrackItems(trackerId: tracker.id) {
-                let mangaId = item.mangaId
-                let manga = await CoreDataManager.shared.container.performBackgroundTask { context in
-                    CoreDataManager.shared.hasLibraryManga(mangaId: mangaId, context: context)
-                        ? CoreDataManager.shared.getManga(mangaId: mangaId, context: context)?.toNewManga()
-                        : nil
-                }
-                guard let manga else { continue }
-                await syncProgressFromTracker(tracker: tracker, trackItem: item, manga: manga)
+    /// Marks chapters read locally up to each linked title's progress in the tracker's list.
+    private func pullProgress(from tracker: Tracker, entries: [TrackerListEntry]) async {
+        let items = await allTrackItems(trackerId: tracker.id)
+        guard !items.isEmpty else { return }
+        var progress: [String: Int] = [:]
+        for entry in entries {
+            if let read = entry.chaptersRead, read > 0 {
+                progress[entry.trackId] = read
             }
         }
-    }
-
-    /// Marks chapters read locally up to each title's AniList progress (one request for the whole list).
-    private func pullAniListProgress() async {
-        let anilist = Self.anilist
-        guard anilist.isLoggedIn else { return }
-        let items = await allTrackItems(trackerId: anilist.id)
-        guard !items.isEmpty, let progress = try? await anilist.api.getMangaProgress() else { return }
 
         for item in items {
-            guard let mediaId = Int(item.id), let remote = progress[mediaId], remote > 0 else { continue }
+            guard let remote = progress[item.id] else { continue }
             let mangaId = item.mangaId
             let displayMode = ChapterTitleDisplayMode(
                 rawValue: UserDefaults.standard.integer(forKey: "Manga.chapterDisplayMode.\(mangaId)")
@@ -918,7 +907,7 @@ extension TrackerManager {
                     }
             }
             if !chapters.isEmpty {
-                await HistoryManager.shared.addHistory(mangaId: mangaId, chapters: chapters, skipTracker: anilist)
+                await HistoryManager.shared.addHistory(mangaId: mangaId, chapters: chapters, skipTracker: tracker)
             }
         }
     }
@@ -926,31 +915,18 @@ extension TrackerManager {
 
 // MARK: - Import follows
 extension TrackerManager {
-    /// Adds titles from the user's AniList lists to the library, as chosen in settings
-    /// (only Plan to Read, the whole list, or off). Returns how many titles were added.
-    ///
-    /// Each title is looked up on the source chosen in settings and linked only to AniList;
-    /// nothing is written to AniList. A title is imported once, so removing it from the library
-    /// sticks. Titles not found are retried after a week.
-    @discardableResult
-    func importFollowsIfEnabled() async -> Int {
-        let mode = ImportFollowsMode(rawValue: AppSettings.tracking.importFollows.get()) ?? .off
-        let anilist = Self.anilist
-        guard mode != .off, anilist.isLoggedIn,
-              let entries = try? await anilist.api.getListEntries(planningOnly: mode == .planToRead)
-        else { return 0 }
-        let titles = Dictionary(entries.map { (String($0.id), $0.titles) }, uniquingKeysWith: { first, _ in first })
-        return await importFollows(from: anilist, ids: entries.map { String($0.id) }) { titles[$0] }
-    }
-
     static func importSeenKey(_ trackerId: String) -> String { "Tracker.importSeen.\(trackerId)" }
     static func importSkippedKey(_ trackerId: String) -> String { "Tracker.importSkipped.\(trackerId)" }
 
-    private func importFollows(
-        from tracker: Tracker,
-        ids: [String],
-        titles: (String) -> [String]?
-    ) async -> Int {
+    /// Adds titles from a tracker's list to the library, as chosen in settings (only Plan to Read,
+    /// the whole list, or off). Returns how many titles were added.
+    ///
+    /// Each title is looked up on the source chosen in settings and linked only to the tracker it
+    /// came from; nothing is written to any tracker. A title is imported once, so removing it from
+    /// the library sticks. Titles not found are retried after a week.
+    private func importFollows(from tracker: Tracker, entries: [TrackerListEntry]) async -> Int {
+        let mode = ImportFollowsMode(rawValue: AppSettings.tracking.importFollows.get()) ?? .off
+        guard mode != .off else { return 0 }
         let sourceKey = AppSettings.tracking.primarySource.get()
         guard !sourceKey.isEmpty,
               let source = await SourceManager.shared.getLoadedSources().first(where: { $0.key == sourceKey })
@@ -962,13 +938,16 @@ extension TrackerManager {
         var skipped = UserDefaults.standard.dictionary(forKey: skippedKey) as? [String: Date] ?? [:]
         seen.formUnion(await allTrackItems(trackerId: tracker.id).map(\.id))
 
-        let pending = ids.filter { id in
-            !seen.contains(id) && (skipped[id].map { Date().timeIntervalSince($0) > 7 * 24 * 3600 } ?? true)
+        let pending = entries.filter { entry in
+            (mode == .all || entry.planning)
+                && !entry.titles.isEmpty
+                && !seen.contains(entry.trackId)
+                && (skipped[entry.trackId].map { Date().timeIntervalSince($0) > 7 * 24 * 3600 } ?? true)
         }
         var added = 0
-        for id in pending {
-            guard let names = titles(id), !names.isEmpty else { continue }
-            guard let manga = await findOnSource(source, titles: names) else {
+        for entry in pending {
+            let id = entry.trackId
+            guard let manga = await findOnSource(source, titles: entry.titles) else {
                 skipped[id] = Date()
                 UserDefaults.standard.set(skipped, forKey: skippedKey)
                 continue
@@ -983,13 +962,20 @@ extension TrackerManager {
                 )
             }
             if !inLibrary {
-                // link the known id below, instead of auto-linking by title search
+                // link the known entry below, instead of auto-linking by title search
                 autoLinkAttempted.insert(mangaId)
                 await MangaManager.shared.addToLibrary(manga: manga, fetchMangaDetails: true)
                 added += 1
             }
             if !tracked {
-                await register(tracker: tracker, manga: manga, item: TrackSearchItem(id: id, title: names[0], tracked: true))
+                // the title is already on the tracker's list, so only the link is saved here
+                await saveTrackItem(item: TrackItem(
+                    id: id,
+                    trackerId: tracker.id,
+                    mangaId: mangaId,
+                    title: entry.titles[0],
+                    chapterOffset: 0
+                ))
             }
 
             seen.insert(id)

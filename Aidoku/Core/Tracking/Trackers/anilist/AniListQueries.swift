@@ -118,26 +118,14 @@ enum AniListQueries {
     }
     """
 
-    static let progressQuery = """
+    static let listEntriesQuery = """
     query ($userId: Int) {
       MediaListCollection(userId: $userId, type: MANGA) {
         lists {
           entries {
             mediaId
+            status
             progress
-          }
-        }
-      }
-    }
-    """
-
-    /// Manga list entries with their titles; `statusFilter` is e.g. ", status: PLANNING" or empty for every list.
-    static func listEntriesQuery(statusFilter: String) -> String { """
-    query ($userId: Int) {
-      MediaListCollection(userId: $userId, type: MANGA\(statusFilter)) {
-        lists {
-          entries {
-            mediaId
             media {
               title {
                 romaji
@@ -151,7 +139,6 @@ enum AniListQueries {
       }
     }
     """
-    }
 
     static let viewerQuery = """
     query {
@@ -272,16 +259,6 @@ struct AniListProgressVars: Codable, Sendable {
     let userId: Int
 }
 
-struct AniListProgressResponse: Codable, Sendable {
-    struct Collection: Codable, Sendable { let lists: [EntryList]? }
-    struct EntryList: Codable, Sendable { let entries: [Entry]? }
-    struct Entry: Codable, Sendable {
-        let mediaId: Int
-        let progress: Int?
-    }
-    let MediaListCollection: Collection?
-}
-
 struct AniListListEntriesResponse: Codable, Sendable {
     struct Collection: Codable, Sendable { let lists: [EntryList]? }
     struct EntryList: Codable, Sendable { let entries: [Entry]? }
@@ -296,6 +273,8 @@ struct AniListListEntriesResponse: Codable, Sendable {
             let synonyms: [String]?
         }
         let mediaId: Int
+        let status: String?
+        let progress: Int?
         let media: Media?
     }
     let MediaListCollection: Collection?

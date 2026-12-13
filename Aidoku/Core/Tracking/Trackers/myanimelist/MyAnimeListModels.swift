@@ -98,3 +98,41 @@ struct MyAnimeListManga: Codable {
         case myListStatus = "my_list_status"
     }
 }
+
+/// A page of the user's manga list.
+struct MyAnimeListListResponse: Codable {
+    struct Item: Codable {
+        let node: Node
+        let listStatus: MyAnimeListMangaStatus?
+
+        enum CodingKeys: String, CodingKey {
+            case node
+            case listStatus = "list_status"
+        }
+    }
+
+    struct Node: Codable {
+        let id: Int
+        let title: String?
+        let alternativeTitles: AlternativeTitles?
+
+        enum CodingKeys: String, CodingKey {
+            case id
+            case title
+            case alternativeTitles = "alternative_titles"
+        }
+    }
+
+    struct AlternativeTitles: Codable {
+        let synonyms: [String]?
+        let en: String?
+        let ja: String?
+    }
+
+    struct Paging: Codable {
+        let next: String?
+    }
+
+    let data: [Item]
+    let paging: Paging?
+}

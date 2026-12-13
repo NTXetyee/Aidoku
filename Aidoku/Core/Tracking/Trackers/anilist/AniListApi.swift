@@ -64,47 +64,29 @@ extension AniListApi {
         )
     }
 
-    /// Chapter progress for every manga on the user's list, in one request.
-    func getMangaProgress() async throws -> [Int: Int] {
-        guard let userId = await getUser()?.id else {
-            throw AniListTrackerError.getStateFailed
-        }
-        let response: GraphQLResponse<AniListProgressResponse> = try await request(
-            GraphQLVariableQuery(query: AniListQueries.progressQuery, variables: AniListProgressVars(userId: userId))
-        )
-        guard let collection = response.data?.MediaListCollection else {
-            throw AniListTrackerError.getStateFailed
-        }
-        var result: [Int: Int] = [:]
-        for list in collection.lists ?? [] {
-            for entry in list.entries ?? [] {
-                result[entry.mediaId] = entry.progress ?? 0
-            }
-        }
-        return result
-    }
-
-    /// Every manga on the user's lists (or only Planning), with its titles (English first).
-    func getListEntries(planningOnly: Bool) async throws -> [(id: Int, titles: [String])] {
+    /// Every manga on the user's lists, in one request.
+    func getListEntries() async throws -> [TrackerListEntry] {
         guard let userId = await getUser()?.id else {
             throw AniListTrackerError.getStateFailed
         }
         let response: GraphQLResponse<AniListListEntriesResponse> = try await request(
-            GraphQLVariableQuery(
-                query: AniListQueries.listEntriesQuery(statusFilter: planningOnly ? ", status: PLANNING" : ""),
-                variables: AniListProgressVars(userId: userId)
-            )
+            GraphQLVariableQuery(query: AniListQueries.listEntriesQuery, variables: AniListProgressVars(userId: userId))
         )
         guard let collection = response.data?.MediaListCollection else {
             throw AniListTrackerError.getStateFailed
         }
-        var result: [(id: Int, titles: [String])] = []
+        var result: [TrackerListEntry] = []
         for list in collection.lists ?? [] {
             for entry in list.entries ?? [] {
                 let title = entry.media?.title
                 let titles = [title?.english, title?.romaji, title?.native].compactMap { $0 }
                     + (entry.media?.synonyms ?? [])
-                result.append((entry.mediaId, titles.filter { !$0.isEmpty }))
+                result.append(TrackerListEntry(
+                    trackId: String(entry.mediaId),
+                    titles: titles.filter { !$0.isEmpty },
+                    planning: entry.status == "PLANNING",
+                    chaptersRead: entry.progress
+                ))
             }
         }
         return result

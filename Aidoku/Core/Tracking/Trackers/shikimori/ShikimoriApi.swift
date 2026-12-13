@@ -148,6 +148,36 @@ extension ShikimoriApi {
         )
     }
 
+    /// Every manga on the user's list (50 per request, the API's maximum).
+    func getListEntries() async throws -> [TrackerListEntry] {
+        guard let url = URL(string: oauth.baseUrl + "/api/graphql") else { return [] }
+        var result: [TrackerListEntry] = []
+        for page in 1...200 {
+            var request = await authorizedRequest(for: url)
+            request.httpMethod = "POST"
+            request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+            request.httpBody = try encoder.encode(GraphQLQuery(query: ShikimoriQueries.userRatesQuery(page: page)))
+            let data = try await requestData(urlRequest: request)
+            let response = try decoder.decode(GraphQLResponse<ShikimoriUserRates>.self, from: data)
+            guard let rates = response.data?.userRates else {
+                throw ShikimoriListError.requestFailed
+            }
+            for rate in rates {
+                guard let manga = rate.manga else { continue }
+                let titles = [manga.name, manga.english, manga.russian, manga.japanese].compactMap { $0 }
+                    + (manga.synonyms ?? [])
+                result.append(TrackerListEntry(
+                    trackId: rate.id,
+                    titles: titles.filter { !$0.isEmpty },
+                    planning: rate.status == "planned",
+                    chaptersRead: rate.chapters
+                ))
+            }
+            if rates.count < 50 { break }
+        }
+        return result
+    }
+
     func getMangaIdByRate(trackId: String) async -> String? {
         guard
             let url = URL(string: oauth.baseUrl + "/api/v2/user_rates/\(trackId)"),
@@ -158,6 +188,10 @@ extension ShikimoriApi {
         }
         return String(rate.targetId)
     }
+}
+
+enum ShikimoriListError: Error {
+    case requestFailed
 }
 
 private extension ShikimoriApi {

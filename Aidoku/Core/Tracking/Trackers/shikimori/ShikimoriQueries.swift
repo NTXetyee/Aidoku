@@ -26,6 +26,44 @@ struct ShikimoriQueries {
     """
 }
 
+extension ShikimoriQueries {
+    /// A page of the current user's manga list.
+    static func userRatesQuery(page: Int) -> String { """
+    query {
+      userRates(page: \(page), limit: 50, targetType: Manga) {
+        id
+        status
+        chapters
+        manga {
+          name
+          russian
+          english
+          japanese
+          synonyms
+        }
+      }
+    }
+    """
+    }
+}
+
+struct ShikimoriUserRates: Codable, Sendable {
+    struct Rate: Codable, Sendable {
+        struct Manga: Codable, Sendable {
+            let name: String?
+            let russian: String?
+            let english: String?
+            let japanese: String?
+            let synonyms: [String]?
+        }
+        let id: String
+        let status: String?
+        let chapters: Int?
+        let manga: Manga?
+    }
+    let userRates: [Rate]
+}
+
 struct ShikimoriSearchVars: Codable {
     var search: String
     var censored: Bool

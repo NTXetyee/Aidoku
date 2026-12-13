@@ -86,3 +86,35 @@ struct BangumiProgressPatch: Encodable {
     var epStatus: Int?
     var volStatus: Int?
 }
+
+// MARK: - User collections (v0 API)
+struct BangumiUser: Decodable {
+    var username: String
+}
+
+struct BangumiCollectionPage: Decodable {
+    struct Item: Decodable {
+        struct Subject: Decodable {
+            var name: String?
+            var nameCN: String?
+
+            enum CodingKeys: String, CodingKey {
+                case name
+                case nameCN = "name_cn"
+            }
+        }
+        var subjectId: Int
+        var type: Int?
+        var epStatus: Int?
+        var subject: Subject?
+
+        enum CodingKeys: String, CodingKey {
+            case subjectId = "subject_id"
+            case type
+            case epStatus = "ep_status"
+            case subject
+        }
+    }
+    var total: Int
+    var data: [Item]
+}

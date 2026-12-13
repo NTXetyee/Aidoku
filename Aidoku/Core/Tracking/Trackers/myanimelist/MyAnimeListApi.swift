@@ -115,6 +115,33 @@ extension MyAnimeListApi {
         return (try? await self.request(url: url) as MyAnimeListManga)?.myListStatus
     }
 
+    /// Every manga on the user's list (1000 per request).
+    func getListEntries() async throws -> [TrackerListEntry] {
+        guard var url = URL(string: baseApiUrl + "/users/@me/mangalist") else { return [] }
+        url.queryParameters = [
+            "fields": "list_status,alternative_titles",
+            "limit": "1000",
+            "nsfw": "true"
+        ]
+        var result: [TrackerListEntry] = []
+        var next: URL? = url
+        while let pageUrl = next {
+            let page: MyAnimeListListResponse = try await request(url: pageUrl)
+            for item in page.data {
+                let alt = item.node.alternativeTitles
+                let titles = [item.node.title, alt?.en, alt?.ja].compactMap { $0 } + (alt?.synonyms ?? [])
+                result.append(TrackerListEntry(
+                    trackId: String(item.node.id),
+                    titles: titles.filter { !$0.isEmpty },
+                    planning: item.listStatus?.status == "plan_to_read",
+                    chaptersRead: item.listStatus?.numChaptersRead
+                ))
+            }
+            next = page.paging?.next.flatMap { URL(string: $0) }
+        }
+        return result
+    }
+
     func updateMangaStatus(id: Int, status: MyAnimeListMangaStatus) async {
         guard let url = URL(string: baseApiUrl + "/manga/\(id)/my_list_status") else { return }
         var request = await oauth.authorizedRequest(for: url)

@@ -108,6 +108,33 @@ extension BangumiApi {
         try await request(try endpoint("p1/subjects/\(id)"))
     }
 
+    /// Every book subject in the user's collection (50 per request, the API's maximum).
+    func getListEntries() async throws -> [TrackerListEntry] {
+        guard let meUrl = URL(string: "https://api.bgm.tv/v0/me") else { return [] }
+        let me: BangumiUser = try await request(meUrl)
+        var result: [TrackerListEntry] = []
+        var offset = 0
+        while true {
+            guard
+                let username = me.username.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed),
+                let url = URL(string: "https://api.bgm.tv/v0/users/\(username)/collections?subject_type=1&limit=50&offset=\(offset)")
+            else { break }
+            let page: BangumiCollectionPage = try await request(url)
+            for item in page.data {
+                let titles = [item.subject?.nameCN, item.subject?.name].compactMap { $0 }
+                result.append(TrackerListEntry(
+                    trackId: String(item.subjectId),
+                    titles: titles.filter { !$0.isEmpty },
+                    planning: item.type == BangumiCollectionStatus.wish.rawValue,
+                    chaptersRead: item.epStatus
+                ))
+            }
+            offset += page.data.count
+            if page.data.isEmpty || offset >= page.total { break }
+        }
+        return result
+    }
+
     func update(subject id: Int, update: TrackUpdate) async throws {
         var collectionType = update.status.flatMap { getStatusString(status: $0) }?.rawValue
         var rate = update.score

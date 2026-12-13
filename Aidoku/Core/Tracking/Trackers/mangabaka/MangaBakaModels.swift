@@ -175,3 +175,32 @@ struct MangaBakaLibraryEntry: Codable {
         }
     }
 }
+
+/// An entry of the user's library, with its series.
+struct MangaBakaLibraryListEntry: Decodable {
+    struct Series: Decodable {
+        let id: Int?
+        let title: String?
+        let nativeTitle: String?
+        let romanizedTitle: String?
+
+        enum CodingKeys: String, CodingKey {
+            case id
+            case title
+            case nativeTitle = "native_title"
+            case romanizedTitle = "romanized_title"
+        }
+    }
+
+    let seriesId: Int?
+    let state: String?
+    let progressChapter: Int?
+    let series: Series?
+
+    enum CodingKeys: String, CodingKey {
+        case seriesId = "series_id"
+        case state
+        case progressChapter = "progress_chapter"
+        case series
+    }
+}

@@ -158,6 +158,45 @@ extension MangaBakaApi {
         }
     }
 
+    /// Every series in the user's library (50 per request).
+    func getListEntries() async throws -> [TrackerListEntry] {
+        var result: [TrackerListEntry] = []
+        for page in 1...200 {
+            guard
+                let base = URL(string: "./v1/my/library", relativeTo: baseApiUrl),
+                var components = URLComponents(url: base, resolvingAgainstBaseURL: true)
+            else {
+                throw MangaBakaApiError.invalidURL
+            }
+            components.queryItems = [
+                URLQueryItem(name: "limit", value: "50"),
+                URLQueryItem(name: "page", value: String(page))
+            ]
+            guard let url = components.url else {
+                throw MangaBakaApiError.invalidURL
+            }
+            let response: MangaBakaResponse<[MangaBakaLibraryListEntry]> = try await object(from: url)
+            guard let entries = response.data else {
+                throw MangaBakaApiError.apiError(
+                    message: response.message ?? response.issues?.first?.message ?? "Unknown error"
+                )
+            }
+            for entry in entries {
+                guard let id = entry.seriesId ?? entry.series?.id else { continue }
+                let titles = [entry.series?.title, entry.series?.romanizedTitle, entry.series?.nativeTitle]
+                    .compactMap { $0 }
+                result.append(TrackerListEntry(
+                    trackId: String(id),
+                    titles: titles.filter { !$0.isEmpty },
+                    planning: entry.state == "plan_to_read" || entry.state == "considering",
+                    chaptersRead: entry.progressChapter
+                ))
+            }
+            if entries.count < 50 { break }
+        }
+        return result
+    }
+
     func updateLibraryEntry(seriesId: Int, create: Bool = false, data: MangaBakaLibraryEntry) async throws {
         guard let url = URL(string: "./v1/my/library/\(seriesId)", relativeTo: baseApiUrl) else {
             throw MangaBakaApiError.invalidURL
