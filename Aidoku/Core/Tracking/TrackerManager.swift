@@ -884,7 +884,7 @@ extension TrackerManager {
             guard pull else { return 0 }
             await pullAniListProgress()
             await pullMangaDexReadChapters()
-            return await mirrorMangaDexLists()
+            return await importMangaDexFollowsIfEnabled()
         }
         syncTask = task
         let added = await task.value
@@ -963,80 +963,25 @@ extension TrackerManager {
     }
 }
 
-// MARK: - MangaDex lists as library categories
+// MARK: - MangaDex follows
 extension TrackerManager {
-    /// MangaDex reading statuses and the library category each one is shown in.
-    static let mangaDexListCategories: [(status: String, category: String)] = [
-        ("reading", "Reading"),
-        ("plan_to_read", "Plan to Read"),
-        ("completed", "Completed"),
-        ("on_hold", "On Hold"),
-        ("dropped", "Dropped"),
-        ("re_reading", "Re-reading")
-    ]
-
-    /// Puts every library title linked to MangaDex in the category of its MangaDex list.
-    /// Only these six categories are touched; any other categories a title is in are kept.
+    /// Adds titles followed on MangaDex to the library, when that's turned on in settings.
+    /// Returns how many titles were added.
     @discardableResult
-    func mirrorMangaDexLists() async -> Int {
+    func importMangaDexFollowsIfEnabled() async -> Int {
         let mangadex = Self.mangadex
-        guard mangadex.isLoggedIn, AppSettings.tracking.mirrorMangaDexLists.get() else { return 0 }
+        guard mangadex.isLoggedIn, AppSettings.tracking.importMangaDexFollows.get() else { return 0 }
         guard let statuses = try? await mangadex.api.getAllStatuses() else { return 0 }
 
-        await applyMangaDexCategories(statuses: statuses)
-
+        // import in small batches so the library fills in while the import runs
         var added = 0
-        if AppSettings.tracking.importMangaDexFollows.get() {
-            // import in small batches and sort each batch into its category right away,
-            // so the library fills in while the import runs
-            var attempted: Set<String> = []
-            while true {
-                let batch = await importMangaDexFollows(statuses: statuses, limit: 10, attempted: &attempted)
-                added += batch.added
-                if batch.added > 0 {
-                    await applyMangaDexCategories(statuses: statuses)
-                }
-                if batch.processed == 0 { break }
-            }
+        var attempted: Set<String> = []
+        while true {
+            let batch = await importMangaDexFollows(statuses: statuses, limit: 10, attempted: &attempted)
+            added += batch.added
+            if batch.processed == 0 { break }
         }
         return added
-    }
-
-    private func applyMangaDexCategories(statuses: [String: String]) async {
-        let mangadex = Self.mangadex
-        let items = await allTrackItems(trackerId: mangadex.id)
-        let mapping = Dictionary(uniqueKeysWithValues: Self.mangaDexListCategories.map { ($0.status, $0.category) })
-        let statusCategories = Set(mapping.values)
-
-        let changed = await CoreDataManager.shared.container.performBackgroundTask { context in
-            var changed = false
-            for item in items {
-                guard let library = CoreDataManager.shared.getLibraryManga(mangaId: item.mangaId, context: context) else {
-                    continue
-                }
-                let current = CoreDataManager.shared.getCategories(mangaId: item.mangaId, context: context)
-                let currentTitles = Set(current.compactMap(\.title))
-                let wanted = statuses[item.id].flatMap { mapping[$0] }
-                var newTitles = currentTitles.subtracting(statusCategories)
-                if let wanted {
-                    newTitles.insert(wanted)
-                }
-                guard newTitles != currentTitles else { continue }
-                library.categories = NSSet(array: newTitles.map { title in
-                    CoreDataManager.shared.getCategory(title: title, context: context)
-                        ?? CoreDataManager.shared.createCategory(title: title, context: context)
-                })
-                changed = true
-            }
-            if changed {
-                try? context.save()
-            }
-            return changed
-        }
-        if changed {
-            NotificationCenter.default.post(name: .updateCategories, object: nil)
-            NotificationCenter.default.post(name: .updateLibrary, object: nil)
-        }
     }
 
     /// Adds titles followed on MangaDex to the library.
@@ -1129,29 +1074,6 @@ extension TrackerManager {
                 manga: manga,
                 item: TrackSearchItem(id: String(aniListId), title: details.title, tracked: true)
             )
-        }
-    }
-
-    /// Moving a linked title into one of the MangaDex list categories in Aidoku updates its
-    /// status on MangaDex and the other linked trackers.
-    func categoriesChanged(mangaId: MangaIdentifier, categories: [String]) async {
-        guard AppSettings.tracking.mirrorMangaDexLists.get(), Self.mangadex.isLoggedIn else { return }
-        let matches = Self.mangaDexListCategories.filter { categories.contains($0.category) }
-        guard matches.count == 1, let status = MangaDexTracker.trackStatus(matches[0].status) else { return }
-
-        let tracks: [TrackItem] = await CoreDataManager.shared.container.performBackgroundTask { context in
-            CoreDataManager.shared.getTracks(mangaId: mangaId, context: context).map { $0.toItem() }
-        }
-        guard tracks.contains(where: { $0.trackerId == Self.mangadex.id }) else { return }
-        for item in tracks {
-            guard let tracker = Self.getTracker(id: item.trackerId), !(tracker is PageTracker), tracker.isLoggedIn else {
-                continue
-            }
-            do {
-                try await tracker.update(trackId: item.id, update: TrackUpdate(status: status))
-            } catch {
-                LogManager.logger.error("Failed to update status from category (\(tracker.id)): \(error)")
-            }
         }
     }
 }

@@ -74,11 +74,6 @@ struct SettingsTrackingView: View {
                     value: .toggle(.init())
                 ))
                 SettingView(setting: .init(
-                    key: AppSettings.tracking.mirrorMangaDexLists.key,
-                    title: "MangaDex Lists as Categories",
-                    value: .toggle(.init())
-                ))
-                SettingView(setting: .init(
                     key: AppSettings.tracking.importMangaDexFollows.key,
                     title: "Add MangaDex Follows to Library",
                     value: .toggle(.init())
