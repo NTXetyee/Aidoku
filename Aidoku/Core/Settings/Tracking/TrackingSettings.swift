@@ -10,8 +10,7 @@ struct TrackingSettings: Sendable {
         [
             updateAfterReading,
             autoSyncFromTracker,
-            autoLinkMangaDex,
-            syncOnAppOpen,
+            autoLinkTrackers,
             importFollows,
             primarySource
         ]
@@ -19,8 +18,8 @@ struct TrackingSettings: Sendable {
 
     let updateAfterReading = SettingsKey<Bool>("Tracking.updateAfterReading", default: true)
     let autoSyncFromTracker = SettingsKey<Bool>("Tracking.autoSyncFromTracker", default: false)
-    let autoLinkMangaDex = SettingsKey<Bool>("Tracking.autoLinkMangaDex", default: true)
-    let syncOnAppOpen = SettingsKey<Bool>("Tracking.syncOnAppOpen", default: true)
+    /// Link titles added to the library on every logged-in tracker (key kept from the MangaDex-only version).
+    let autoLinkTrackers = SettingsKey<Bool>("Tracking.autoLinkMangaDex", default: true)
     /// Which tracker lists are added to the library: an `ImportFollowsMode` raw value.
     let importFollows = SettingsKey<String>("Tracking.importFollows", default: ImportFollowsMode.off.rawValue)
     /// Preferred source that imported titles are added from. Empty means the MangaDex source.

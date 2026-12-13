@@ -30,7 +30,6 @@ struct SettingsTrackingView: View {
         rawValue: AppSettings.tracking.importFollows.get()
     ) ?? .off
     @State private var linkingLibrary = false
-    @State private var syncing = false
     @State private var linkLibraryResult: String?
 
     private let iconSize: CGFloat = 42
@@ -38,6 +37,10 @@ struct SettingsTrackingView: View {
 
     // empty view controller to support login view presentation
     private static var loginShimController = LoginShimViewController()
+
+    private static var hasLinkableTracker: Bool {
+        TrackerManager.trackers.contains { $0.isLoggedIn && !($0 is EnhancedTracker) && !($0 is PageTracker) }
+    }
 
     init() {
         self._trackers = State(initialValue: TrackerManager.trackers.filter { !($0 is EnhancedTracker) })
@@ -67,16 +70,38 @@ struct SettingsTrackingView: View {
 
             Section {
                 SettingView(setting: .init(
-                    key: AppSettings.tracking.autoLinkMangaDex.key,
-                    title: "Auto-link MangaDex & AniList",
+                    key: AppSettings.tracking.autoLinkTrackers.key,
+                    title: "Link New Titles to Trackers",
                     value: .toggle(.init())
                 ))
-                SettingView(setting: .init(
-                    key: AppSettings.tracking.syncOnAppOpen.key,
-                    title: "Sync When Opening Aidoku",
-                    value: .toggle(.init())
-                ))
-                Picker("Add Follows to Library", selection: Binding(
+                Button {
+                    linkingLibrary = true
+                    Task {
+                        let count = await TrackerManager.shared.autoLinkLibrary()
+                        linkingLibrary = false
+                        linkLibraryResult = "Checked \(count) titles. Titles with no exact match can still be linked by hand."
+                    }
+                } label: {
+                    HStack {
+                        Text("Link Whole Library Now")
+                        Spacer()
+                        if linkingLibrary {
+                            ProgressView().progressViewStyle(.circular)
+                        }
+                    }
+                }
+                .disabled(linkingLibrary || !Self.hasLinkableTracker)
+            } footer: {
+                Text(linkLibraryResult ?? """
+                    When you add a manga to your library, it's linked on every tracker you're logged into, \
+                    but only where the tracker has a title with exactly the same name. Anything else can be \
+                    linked by hand from the manga's tracking button. Link Whole Library Now does the same \
+                    for everything already in your library.
+                    """)
+            }
+
+            Section {
+                Picker("Add to Library", selection: Binding(
                     get: { importFollows },
                     set: { mode in
                         importFollows = mode
@@ -87,7 +112,7 @@ struct SettingsTrackingView: View {
                         Text(mode.title).tag(mode)
                     }
                 }
-                Picker("Preferred Source", selection: Binding(
+                Picker("Find Titles On", selection: Binding(
                     get: { primarySourceKey },
                     set: { key in
                         primarySourceKey = key
@@ -103,54 +128,16 @@ struct SettingsTrackingView: View {
                         Text(source.name).tag(source.key)
                     }
                 }
-                Button {
-                    syncing = true
-                    Task {
-                        let added = await TrackerManager.shared.syncNow()
-                        syncing = false
-                        linkLibraryResult = added > 0
-                            ? "Sync finished: added \(added) title\(added == 1 ? "" : "s") to your library."
-                            : "Sync finished."
-                    }
-                } label: {
-                    HStack {
-                        Text("Sync Now")
-                        Spacer()
-                        if syncing {
-                            ProgressView().progressViewStyle(.circular)
-                        }
-                    }
-                }
-                .disabled(syncing || !(TrackerManager.mangadex.isLoggedIn || TrackerManager.anilist.isLoggedIn))
-                Button {
-                    linkingLibrary = true
-                    Task {
-                        let count = await TrackerManager.shared.autoLinkLibrary()
-                        linkingLibrary = false
-                        linkLibraryResult = "Checked \(count) titles. Titles with no exact match can still be linked by hand."
-                    }
-                } label: {
-                    HStack {
-                        Text("Link Library Now")
-                        Spacer()
-                        if linkingLibrary {
-                            ProgressView().progressViewStyle(.circular)
-                        }
-                    }
-                }
-                .disabled(linkingLibrary || !(TrackerManager.mangadex.isLoggedIn || TrackerManager.anilist.isLoggedIn))
             } header: {
-                Text("Sync")
+                Text("Your Tracker Lists")
             } footer: {
-                Text(linkLibraryResult ?? """
-                    Titles you read or add to your library are linked to MangaDex (from the MangaDex source, \
-                    or an exact title match) and to the AniList entry MangaDex points to, \
-                    so chapters, status and scores reach both. Updates made offline are sent later, \
-                    and opening Aidoku pulls in chapters read elsewhere. \
-                    Add Follows to Library brings titles from your AniList and MangaDex lists \
-                    (only Plan to Read, or everything) into the library from the preferred source \
-                    when it has the same title, linked only to the list they came from. \
-                    A removed title isn't added back.
+                Text("""
+                    Add to Library puts titles from your AniList and MangaDex lists into your library: \
+                    only the ones marked Plan to Read, or everything on your lists. \
+                    Each one is searched for on the source picked in Find Titles On and added from there \
+                    when the source has exactly the same title. Titles it doesn't have are tried again \
+                    a week later. Added titles are linked only to the list they came from, and a title \
+                    you remove from your library isn't added back. This runs whenever the library refreshes.
                     """)
             }
 

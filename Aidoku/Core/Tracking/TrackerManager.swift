@@ -552,19 +552,19 @@ actor TrackerManager {
                 }
             }
         }
-        await autoLinkMangaDexAndAniList(manga: manga)
+        await autoLinkTrackers(manga: manga)
     }
 
-    /// Links MangaDex and AniList to a manga if they aren't linked yet.
+    /// Links a manga on every tracker the user is logged into that it isn't linked to yet.
     ///
-    /// The MangaDex entry is the manga itself on a MangaDex source, otherwise a MangaDex search
-    /// result with exactly the same title. AniList is linked through MangaDex's own AniList link,
-    /// so there is no guessing on that side.
-    func autoLinkMangaDexAndAniList(manga: AidokuRunner.Manga, force: Bool = false) async {
-        guard AppSettings.tracking.autoLinkMangaDex.get() else { return }
-        let mangadex = Self.mangadex
-        let anilist = Self.anilist
-        guard mangadex.isLoggedIn || anilist.isLoggedIn else { return }
+    /// Only exact matches are linked. MangaDex is the manga itself on a MangaDex source, otherwise a
+    /// search result with exactly the same title. AniList uses the AniList link on that MangaDex entry
+    /// when there is one. Other trackers (and AniList without one) take a search result whose title
+    /// is exactly the manga's title.
+    func autoLinkTrackers(manga: AidokuRunner.Manga, force: Bool = false) async {
+        guard AppSettings.tracking.autoLinkTrackers.get() else { return }
+        let candidates = Self.trackers.filter { $0.isLoggedIn && !($0 is EnhancedTracker) && !($0 is PageTracker) }
+        guard !candidates.isEmpty else { return }
         guard force || !autoLinkAttempted.contains(manga.identifier) else { return }
         autoLinkAttempted.insert(manga.identifier)
 
@@ -572,35 +572,45 @@ actor TrackerManager {
         let tracks: [TrackItem] = await CoreDataManager.shared.container.performBackgroundTask { context in
             CoreDataManager.shared.getTracks(mangaId: mangaId, context: context).map { $0.toItem() }
         }
-        let mangadexTrack = tracks.first { $0.trackerId == mangadex.id }
-        let needsMangaDex = mangadex.isLoggedIn && mangadexTrack == nil
-        let needsAniList = anilist.isLoggedIn && !tracks.contains { $0.trackerId == anilist.id }
-        guard needsMangaDex || needsAniList else { return }
+        let missing = candidates.filter { tracker in !tracks.contains { $0.trackerId == tracker.id } }
+        guard !missing.isEmpty else { return }
 
-        let match: MangaDexManga? = if let mangadexTrack {
-            try? await mangadex.api.getManga(id: mangadexTrack.id)
-        } else {
-            await mangadex.findMatch(for: manga)
-        }
-        guard let match else {
-            LogManager.logger.info("Auto-link: no MangaDex match for \(manga.title)")
-            return
+        let mangadex = Self.mangadex
+        let anilist = Self.anilist
+        var match: MangaDexManga?
+        if missing.contains(where: { $0.id == mangadex.id || $0.id == anilist.id }) {
+            if let linkedId = tracks.first(where: { $0.trackerId == mangadex.id })?.id {
+                match = try? await mangadex.api.getManga(id: linkedId)
+            } else {
+                match = await mangadex.findMatch(for: manga)
+            }
         }
 
-        if needsMangaDex {
-            await register(
-                tracker: mangadex,
-                manga: manga,
-                item: TrackSearchItem(id: match.id, title: match.title, tracked: false)
-            )
+        for tracker in missing {
+            var item: TrackSearchItem?
+            if tracker.id == mangadex.id {
+                item = match.map { TrackSearchItem(id: $0.id, title: $0.title, tracked: false) }
+            } else {
+                if tracker.id == anilist.id, let match, let aniListId = match.aniListId {
+                    item = TrackSearchItem(id: String(aniListId), title: match.title, tracked: false)
+                }
+                if item == nil {
+                    item = await exactSearchMatch(on: tracker, for: manga)
+                }
+            }
+            guard let item else {
+                LogManager.logger.info("Auto-link: no exact \(tracker.name) match for \(manga.title)")
+                continue
+            }
+            await register(tracker: tracker, manga: manga, item: item)
         }
-        if needsAniList, let aniListId = match.aniListId {
-            await register(
-                tracker: anilist,
-                manga: manga,
-                item: TrackSearchItem(id: String(aniListId), title: match.title, tracked: false)
-            )
-        }
+    }
+
+    /// The first search result on a tracker whose title is exactly the manga's title.
+    private func exactSearchMatch(on tracker: Tracker, for manga: AidokuRunner.Manga) async -> TrackSearchItem? {
+        let wanted = MangaDexTracker.normalize(manga.title)
+        guard !wanted.isEmpty, let results = try? await tracker.search(for: manga, includeNsfw: true) else { return nil }
+        return results.first { MangaDexTracker.normalize($0.title ?? "") == wanted }
     }
 
     /// Runs auto-linking for every manga in the library. Returns how many were checked.
@@ -609,19 +619,9 @@ actor TrackerManager {
             CoreDataManager.shared.getLibraryManga(context: context).compactMap { $0.manga?.toNewManga() }
         }
         for manga in library {
-            await autoLinkMangaDexAndAniList(manga: manga, force: true)
+            await autoLinkTrackers(manga: manga, force: true)
         }
         return library.count
-    }
-
-    /// Auto-links a manga from its identifier, using the stored manga details.
-    func autoLinkMangaDexAndAniList(mangaId: MangaIdentifier) async {
-        guard AppSettings.tracking.autoLinkMangaDex.get(), !autoLinkAttempted.contains(mangaId) else { return }
-        let manga = await CoreDataManager.shared.container.performBackgroundTask { context in
-            CoreDataManager.shared.getManga(mangaId: mangaId, context: context)?.toNewManga()
-        }
-        guard let manga else { return }
-        await autoLinkMangaDexAndAniList(manga: manga)
     }
 }
 
@@ -856,24 +856,26 @@ extension TrackerManager {
         await processPendingUpdates()
     }
 
-    /// Called when the app opens or comes back to the foreground: checks tracker logins, sends
-    /// anything queued while offline, then pulls progress made on other devices and sites.
-    func syncOnAppOpen() async {
-        // a sync interrupted by leaving the app simply continues; a finished one isn't repeated within 2 minutes
-        guard syncTask != nil || Date().timeIntervalSince(lastAppOpenSync) > 120 else { return }
-        await syncNow(pull: AppSettings.tracking.syncOnAppOpen.get())
+    /// Sends tracker updates that couldn't be sent earlier (e.g. while offline). Runs when the app opens.
+    func flushOnAppOpen() async {
+        guard syncTask == nil, Date().timeIntervalSince(lastAppOpenSync) > 120 else { return }
+        lastAppOpenSync = Date()
+        if Self.mangadex.isLoggedIn {
+            await Self.mangadex.api.checkLogin()
+        }
+        await flushPendingPushes()
     }
 
-    /// Runs a full sync now (Sync Now button, pull to refresh, app open), or joins the one already running.
-    /// Returns how many titles were added to the library.
+    /// Brings the library up to date with the trackers: sends anything still unsent, adds followed
+    /// titles (if turned on), then marks chapters read that were read elsewhere. Runs with every
+    /// library refresh, or joins the sync already running. Returns how many titles were added.
     @discardableResult
-    func syncNow(pull: Bool = true) async -> Int {
+    func syncFromTrackers() async -> Int {
         if let syncTask {
             return await syncTask.value
         }
         let task = Task { () -> Int in
-            // keep going for a while if the app is put in the background mid-sync;
-            // if iOS suspends it anyway, the task resumes where it was when the app comes back
+            // keep going for a while if the app is put in the background mid-sync
             let background = await BackgroundActivity.begin(name: "Tracker sync")
             defer { Task { await background.end() } }
 
@@ -881,15 +883,15 @@ extension TrackerManager {
                 await Self.mangadex.api.checkLogin()
             }
             await flushPendingPushes()
-            guard pull else { return 0 }
+            let added = await importFollowsIfEnabled()
             await pullAniListProgress()
             await pullMangaDexReadChapters()
-            return await importFollowsIfEnabled()
+            await pullOtherTrackersProgress()
+            return added
         }
         syncTask = task
         let added = await task.value
         syncTask = nil
-        lastAppOpenSync = Date()
         return added
     }
 
@@ -898,6 +900,27 @@ extension TrackerManager {
             CoreDataManager.shared.getTracks(context: context)
                 .filter { $0.trackerId == trackerId }
                 .map { $0.toItem() }
+        }
+    }
+
+    /// Marks chapters read locally up to each title's progress on the trackers without a bulk
+    /// progress request (one request per linked title).
+    private func pullOtherTrackersProgress() async {
+        let trackers = Self.trackers.filter {
+            $0.isLoggedIn && !($0 is EnhancedTracker) && !($0 is PageTracker)
+                && $0.id != Self.anilist.id && $0.id != Self.mangadex.id
+        }
+        for tracker in trackers {
+            for item in await allTrackItems(trackerId: tracker.id) {
+                let mangaId = item.mangaId
+                let manga = await CoreDataManager.shared.container.performBackgroundTask { context in
+                    CoreDataManager.shared.hasLibraryManga(mangaId: mangaId, context: context)
+                        ? CoreDataManager.shared.getManga(mangaId: mangaId, context: context)?.toNewManga()
+                        : nil
+                }
+                guard let manga else { continue }
+                await syncProgressFromTracker(tracker: tracker, trackItem: item, manga: manga)
+            }
         }
     }
 

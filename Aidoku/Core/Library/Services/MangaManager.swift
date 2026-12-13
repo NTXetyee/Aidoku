@@ -448,6 +448,8 @@ extension MangaManager {
                         }
                     }
                 )
+                // then bring progress and follows in from the trackers (also when nothing needed refreshing)
+                await TrackerManager.shared.syncFromTrackers()
                 libraryRefreshTask = nil
                 AppSettings.flags.libraryRefreshInProgress.reset()
             }

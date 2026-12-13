@@ -72,7 +72,7 @@ class SceneDelegate: UIResponder, UIWindowSceneDelegate {
             await YearInReviewManager.shared.generateIfAvailable()
         }
         Task {
-            await TrackerManager.shared.syncOnAppOpen()
+            await TrackerManager.shared.flushOnAppOpen()
         }
     }
 
