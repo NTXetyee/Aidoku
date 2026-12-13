@@ -23,7 +23,6 @@ struct SettingsTrackingView: View {
     @State private var logoutTrackerName: String?
     @State private var showLogoutAlert = false
 
-    @State private var credentialTracker: CredentialTracker?
     @State private var allSources: [AidokuRunner.Source] = []
     @State private var primarySourceKey = AppSettings.tracking.primarySource.get()
     @State private var importFollows = ImportFollowsMode(
@@ -118,26 +117,26 @@ struct SettingsTrackingView: View {
                         primarySourceKey = key
                         UserDefaults.standard.set(key, forKey: AppSettings.tracking.primarySource.key)
                         // titles not found on the previous source get another try
-                        for tracker in [TrackerManager.anilist.id, TrackerManager.mangadex.id] {
-                            UserDefaults.standard.removeObject(forKey: TrackerManager.importSkippedKey(tracker))
-                        }
+                        UserDefaults.standard.removeObject(
+                            forKey: TrackerManager.importSkippedKey(TrackerManager.anilist.id)
+                        )
                     }
                 )) {
-                    Text("MangaDex").tag("")
-                    ForEach(allSources.filter { !MangaDexTracker.isMangaDexSource($0.key) }) { source in
+                    Text("Not Set").tag("")
+                    ForEach(allSources) { source in
                         Text(source.name).tag(source.key)
                     }
                 }
             } header: {
-                Text("Your Tracker Lists")
+                Text("Your AniList")
             } footer: {
                 Text("""
-                    Add to Library puts titles from your AniList and MangaDex lists into your library: \
-                    only the ones marked Plan to Read, or everything on your lists. \
-                    Each one is searched for on the source picked in Find Titles On and added from there \
-                    when the source has exactly the same title. Titles it doesn't have are tried again \
-                    a week later. Added titles are linked only to the list they came from, and a title \
-                    you remove from your library isn't added back. This runs whenever the library refreshes.
+                    Add to Library puts titles from your AniList into your library: only the ones marked \
+                    Plan to Read, or your whole list. Each one is searched for on the source picked in \
+                    Find Titles On and added from there when the source has exactly the same title; \
+                    nothing is added until a source is picked. Titles it doesn't have are tried again \
+                    a week later. Added titles are linked to AniList, and a title you remove from your \
+                    library isn't added back. This runs whenever the library refreshes.
                     """)
             }
 
@@ -264,21 +263,6 @@ struct SettingsTrackingView: View {
         } message: {
             Text(NSLocalizedString("TRACKER_LOGOUT_INFO"))
         }
-        .sheet(isPresented: Binding(
-            get: { credentialTracker != nil },
-            set: { if !$0 { credentialTracker = nil } }
-        )) {
-            if let tracker = credentialTracker {
-                CredentialLoginView(tracker: tracker) {
-                    credentialTracker = nil
-                    trackersNeedingRelogin.remove(tracker.id)
-                    if let index = trackers.firstIndex(where: { $0.id == tracker.id }) {
-                        trackers[index] = tracker
-                    }
-                    NotificationCenter.default.post(name: .updateTrackers, object: nil)
-                }
-            }
-        }
         .onReceive(NotificationCenter.default.publisher(for: .updateSourceList)) { _ in
             Task {
                 await loadEnhancedTrackerSources()
@@ -287,12 +271,6 @@ struct SettingsTrackingView: View {
         .task {
             guard !loadedData else { return }
 
-            if TrackerManager.mangadex.isLoggedIn {
-                await TrackerManager.mangadex.api.checkLogin()
-                if await TrackerManager.mangadex.api.loginRejected {
-                    trackersNeedingRelogin.insert(TrackerManager.mangadex.id)
-                }
-            }
             for tracker in trackers {
                 guard let oauthTracker = tracker as? OAuthTracker else { continue }
                 await oauthTracker.oauthClient.loadTokens()
@@ -408,10 +386,6 @@ extension SettingsTrackingView {
     }
 
     func login(to tracker: Tracker) async {
-        if let tracker = tracker as? CredentialTracker {
-            credentialTracker = tracker
-            return
-        }
         if let tracker = tracker as? OAuthTracker {
             guard let url = await tracker.getAuthenticationUrl() else { return }
             let session = ASWebAuthenticationSession(url: url, callbackURLScheme: "aidoku") { callbackURL, error in

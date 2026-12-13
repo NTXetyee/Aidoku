@@ -30,11 +30,9 @@ actor TrackerManager {
     static let shikimori = ShikimoriTracker()
     /// An instance of the Bangumi tracker.
     static let bangumi = BangumiTracker()
-    /// An instance of the MangaDex tracker.
-    static let mangadex = MangaDexTracker()
 
     /// An array of the available trackers.
-    static let trackers: [Tracker] = [komga, kavita, suwayomi, anilist, mangadex, myanimelist, mangabaka, shikimori, bangumi]
+    static let trackers: [Tracker] = [komga, kavita, suwayomi, anilist, myanimelist, mangabaka, shikimori, bangumi]
 
     /// A boolean indicating if there is a tracker that is currently logged in.
     static var hasAvailableTrackers: Bool {
@@ -555,12 +553,8 @@ actor TrackerManager {
         await autoLinkTrackers(manga: manga)
     }
 
-    /// Links a manga on every tracker the user is logged into that it isn't linked to yet.
-    ///
-    /// Only exact matches are linked. MangaDex is the manga itself on a MangaDex source, otherwise a
-    /// search result with exactly the same title. AniList uses the AniList link on that MangaDex entry
-    /// when there is one. Other trackers (and AniList without one) take a search result whose title
-    /// is exactly the manga's title.
+    /// Links a manga on every tracker the user is logged into that it isn't linked to yet,
+    /// using a search result whose title is exactly the manga's title.
     func autoLinkTrackers(manga: AidokuRunner.Manga, force: Bool = false) async {
         guard AppSettings.tracking.autoLinkTrackers.get() else { return }
         let candidates = Self.trackers.filter { $0.isLoggedIn && !($0 is EnhancedTracker) && !($0 is PageTracker) }
@@ -569,36 +563,11 @@ actor TrackerManager {
         autoLinkAttempted.insert(manga.identifier)
 
         let mangaId = manga.identifier
-        let tracks: [TrackItem] = await CoreDataManager.shared.container.performBackgroundTask { context in
-            CoreDataManager.shared.getTracks(mangaId: mangaId, context: context).map { $0.toItem() }
+        let linked: Set<String> = await CoreDataManager.shared.container.performBackgroundTask { context in
+            Set(CoreDataManager.shared.getTracks(mangaId: mangaId, context: context).compactMap(\.trackerId))
         }
-        let missing = candidates.filter { tracker in !tracks.contains { $0.trackerId == tracker.id } }
-        guard !missing.isEmpty else { return }
-
-        let mangadex = Self.mangadex
-        let anilist = Self.anilist
-        var match: MangaDexManga?
-        if missing.contains(where: { $0.id == mangadex.id || $0.id == anilist.id }) {
-            if let linkedId = tracks.first(where: { $0.trackerId == mangadex.id })?.id {
-                match = try? await mangadex.api.getManga(id: linkedId)
-            } else {
-                match = await mangadex.findMatch(for: manga)
-            }
-        }
-
-        for tracker in missing {
-            var item: TrackSearchItem?
-            if tracker.id == mangadex.id {
-                item = match.map { TrackSearchItem(id: $0.id, title: $0.title, tracked: false) }
-            } else {
-                if tracker.id == anilist.id, let match, let aniListId = match.aniListId {
-                    item = TrackSearchItem(id: String(aniListId), title: match.title, tracked: false)
-                }
-                if item == nil {
-                    item = await exactSearchMatch(on: tracker, for: manga)
-                }
-            }
-            guard let item else {
+        for tracker in candidates where !linked.contains(tracker.id) {
+            guard let item = await exactSearchMatch(on: tracker, for: manga) else {
                 LogManager.logger.info("Auto-link: no exact \(tracker.name) match for \(manga.title)")
                 continue
             }
@@ -606,11 +575,16 @@ actor TrackerManager {
         }
     }
 
+    /// Lowercased letters and digits only, so titles compare equal regardless of punctuation and spacing.
+    static func normalizeTitle(_ title: String) -> String {
+        title.lowercased().filter { $0.isLetter || $0.isNumber }
+    }
+
     /// The first search result on a tracker whose title is exactly the manga's title.
     private func exactSearchMatch(on tracker: Tracker, for manga: AidokuRunner.Manga) async -> TrackSearchItem? {
-        let wanted = MangaDexTracker.normalize(manga.title)
+        let wanted = Self.normalizeTitle(manga.title)
         guard !wanted.isEmpty, let results = try? await tracker.search(for: manga, includeNsfw: true) else { return nil }
-        return results.first { MangaDexTracker.normalize($0.title ?? "") == wanted }
+        return results.first { Self.normalizeTitle($0.title ?? "") == wanted }
     }
 
     /// Runs auto-linking for every manga in the library. Returns how many were checked.
@@ -860,9 +834,6 @@ extension TrackerManager {
     func flushOnAppOpen() async {
         guard syncTask == nil, Date().timeIntervalSince(lastAppOpenSync) > 120 else { return }
         lastAppOpenSync = Date()
-        if Self.mangadex.isLoggedIn {
-            await Self.mangadex.api.checkLogin()
-        }
         await flushPendingPushes()
     }
 
@@ -879,13 +850,9 @@ extension TrackerManager {
             let background = await BackgroundActivity.begin(name: "Tracker sync")
             defer { Task { await background.end() } }
 
-            if Self.mangadex.isLoggedIn {
-                await Self.mangadex.api.checkLogin()
-            }
             await flushPendingPushes()
             let added = await importFollowsIfEnabled()
             await pullAniListProgress()
-            await pullMangaDexReadChapters()
             await pullOtherTrackersProgress()
             return added
         }
@@ -908,7 +875,7 @@ extension TrackerManager {
     private func pullOtherTrackersProgress() async {
         let trackers = Self.trackers.filter {
             $0.isLoggedIn && !($0 is EnhancedTracker) && !($0 is PageTracker)
-                && $0.id != Self.anilist.id && $0.id != Self.mangadex.id
+                && $0.id != Self.anilist.id
         }
         for tracker in trackers {
             for item in await allTrackItems(trackerId: tracker.id) {
@@ -955,75 +922,25 @@ extension TrackerManager {
             }
         }
     }
-
-    /// Marks chapters read locally that were read on MangaDex, for titles from a MangaDex source
-    /// (where chapter keys are MangaDex chapter ids).
-    private func pullMangaDexReadChapters() async {
-        let mangadex = Self.mangadex
-        guard mangadex.isLoggedIn else { return }
-        let items = await allTrackItems(trackerId: mangadex.id)
-            .filter { MangaDexTracker.isMangaDexSource($0.mangaId.sourceKey) }
-        guard !items.isEmpty, let read = try? await mangadex.api.getReadChapters(ids: items.map(\.id)) else { return }
-
-        for item in items {
-            guard let readIds = read[item.id], !readIds.isEmpty else { continue }
-            let mangaId = item.mangaId
-            let chapters: [AidokuRunner.Chapter] = await CoreDataManager.shared.container.performBackgroundTask { context in
-                CoreDataManager.shared.getChapters(mangaId: mangaId, context: context).compactMap { object in
-                    let key = object.id
-                    guard readIds.contains(key) else { return nil }
-                    let history = CoreDataManager.shared.getHistory(
-                        chapterId: .init(sourceKey: mangaId.sourceKey, mangaKey: mangaId.mangaKey, chapterKey: key),
-                        context: context
-                    )
-                    return history?.completed == true ? nil : object.toNewChapter()
-                }
-            }
-            if !chapters.isEmpty {
-                await HistoryManager.shared.addHistory(mangaId: mangaId, chapters: chapters, skipTracker: mangadex)
-            }
-        }
-    }
 }
 
 // MARK: - Import follows
 extension TrackerManager {
-    /// Adds titles from the user's AniList and MangaDex lists to the library, as chosen in settings
-    /// (only Plan to Read, every list, or off). Returns how many titles were added.
+    /// Adds titles from the user's AniList lists to the library, as chosen in settings
+    /// (only Plan to Read, the whole list, or off). Returns how many titles were added.
     ///
-    /// Each title is looked up on the preferred source and linked only to the tracker it came from;
-    /// nothing is written to any tracker. A title is imported once, so removing it from the library
+    /// Each title is looked up on the source chosen in settings and linked only to AniList;
+    /// nothing is written to AniList. A title is imported once, so removing it from the library
     /// sticks. Titles not found are retried after a week.
     @discardableResult
     func importFollowsIfEnabled() async -> Int {
-        // the old on/off "Add MangaDex Follows" setting imported every follow
-        let defaults = UserDefaults.standard
-        if defaults.object(forKey: "Tracking.importMangaDexFollows") != nil {
-            if defaults.bool(forKey: "Tracking.importMangaDexFollows") {
-                defaults.set(ImportFollowsMode.all.rawValue, forKey: AppSettings.tracking.importFollows.key)
-            }
-            defaults.removeObject(forKey: "Tracking.importMangaDexFollows")
-            defaults.removeObject(forKey: "Tracker.mangadexImportSkipped")
-        }
         let mode = ImportFollowsMode(rawValue: AppSettings.tracking.importFollows.get()) ?? .off
-        guard mode != .off else { return 0 }
-        let planningOnly = mode == .planToRead
-        var added = 0
-
         let anilist = Self.anilist
-        if anilist.isLoggedIn, let entries = try? await anilist.api.getListEntries(planningOnly: planningOnly) {
-            let titles = Dictionary(entries.map { (String($0.id), $0.titles) }, uniquingKeysWith: { first, _ in first })
-            added += await importFollows(from: anilist, ids: entries.map { String($0.id) }) { titles[$0] }
-        }
-
-        let mangadex = Self.mangadex
-        if mangadex.isLoggedIn, let statuses = try? await mangadex.api.getAllStatuses() {
-            let ids = statuses.filter { !planningOnly || $0.value == "plan_to_read" }.map(\.key)
-            added += await importFollows(from: mangadex, ids: ids) { id in
-                try? await mangadex.api.getManga(id: id).allTitles
-            }
-        }
-        return added
+        guard mode != .off, anilist.isLoggedIn,
+              let entries = try? await anilist.api.getListEntries(planningOnly: mode == .planToRead)
+        else { return 0 }
+        let titles = Dictionary(entries.map { (String($0.id), $0.titles) }, uniquingKeysWith: { first, _ in first })
+        return await importFollows(from: anilist, ids: entries.map { String($0.id) }) { titles[$0] }
     }
 
     static func importSeenKey(_ trackerId: String) -> String { "Tracker.importSeen.\(trackerId)" }
@@ -1032,42 +949,26 @@ extension TrackerManager {
     private func importFollows(
         from tracker: Tracker,
         ids: [String],
-        titles: (String) async -> [String]?
+        titles: (String) -> [String]?
     ) async -> Int {
-        let sources = await SourceManager.shared.getLoadedSources()
-        let mangaDexSource = sources.first { MangaDexTracker.isMangaDexSource($0.key) }
-        let preferredKey = AppSettings.tracking.primarySource.get()
-        let preferred = preferredKey.isEmpty ? mangaDexSource : sources.first { $0.key == preferredKey }
-        guard preferred != nil || mangaDexSource != nil else { return 0 }
-        let fromMangaDex = tracker.id == Self.mangadex.id
+        let sourceKey = AppSettings.tracking.primarySource.get()
+        guard !sourceKey.isEmpty,
+              let source = await SourceManager.shared.getLoadedSources().first(where: { $0.key == sourceKey })
+        else { return 0 }
 
         let seenKey = Self.importSeenKey(tracker.id)
         let skippedKey = Self.importSkippedKey(tracker.id)
         var seen = Set(UserDefaults.standard.stringArray(forKey: seenKey) ?? [])
         var skipped = UserDefaults.standard.dictionary(forKey: skippedKey) as? [String: Date] ?? [:]
-        let linked = Set(await allTrackItems(trackerId: tracker.id).map(\.id))
-        seen.formUnion(linked)
+        seen.formUnion(await allTrackItems(trackerId: tracker.id).map(\.id))
 
         let pending = ids.filter { id in
             !seen.contains(id) && (skipped[id].map { Date().timeIntervalSince($0) > 7 * 24 * 3600 } ?? true)
         }
         var added = 0
         for id in pending {
-            guard let names = await titles(id), !names.isEmpty else { continue } // network error: try next sync
-
-            var manga: AidokuRunner.Manga?
-            if let preferred {
-                if fromMangaDex && MangaDexTracker.isMangaDexSource(preferred.key) {
-                    manga = AidokuRunner.Manga(sourceKey: preferred.key, key: id, title: names[0])
-                } else {
-                    manga = await findOnSource(preferred, titles: names)
-                }
-            }
-            // a MangaDex follow can always come from the MangaDex source itself
-            if manga == nil, fromMangaDex, let mangaDexSource {
-                manga = AidokuRunner.Manga(sourceKey: mangaDexSource.key, key: id, title: names[0])
-            }
-            guard let manga else {
+            guard let names = titles(id), !names.isEmpty else { continue }
+            guard let manga = await findOnSource(source, titles: names) else {
                 skipped[id] = Date()
                 UserDefaults.standard.set(skipped, forKey: skippedKey)
                 continue
@@ -1082,7 +983,7 @@ extension TrackerManager {
                 )
             }
             if !inLibrary {
-                // link the known id below, instead of auto-linking guessing by title
+                // link the known id below, instead of auto-linking by title search
                 autoLinkAttempted.insert(mangaId)
                 await MangaManager.shared.addToLibrary(manga: manga, fetchMangaDetails: true)
                 added += 1
@@ -1102,11 +1003,11 @@ extension TrackerManager {
 
     /// The first search result on a source whose title exactly matches one of the given titles.
     private func findOnSource(_ source: AidokuRunner.Source, titles: [String]) async -> AidokuRunner.Manga? {
-        let wanted = Set(titles.map(MangaDexTracker.normalize).filter { !$0.isEmpty })
+        let wanted = Set(titles.map(Self.normalizeTitle).filter { !$0.isEmpty })
         // search with the first few titles (main, English, romanized)
         for query in titles.prefix(4) {
             guard let result = try? await source.getSearchMangaList(query: query, page: 1, filters: []) else { continue }
-            if let match = result.entries.first(where: { wanted.contains(MangaDexTracker.normalize($0.title)) }) {
+            if let match = result.entries.first(where: { wanted.contains(Self.normalizeTitle($0.title)) }) {
                 return match
             }
         }

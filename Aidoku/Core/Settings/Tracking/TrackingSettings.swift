@@ -18,11 +18,11 @@ struct TrackingSettings: Sendable {
 
     let updateAfterReading = SettingsKey<Bool>("Tracking.updateAfterReading", default: true)
     let autoSyncFromTracker = SettingsKey<Bool>("Tracking.autoSyncFromTracker", default: false)
-    /// Link titles added to the library on every logged-in tracker (key kept from the MangaDex-only version).
+    /// Link titles added to the library on every logged-in tracker (key kept from an earlier version).
     let autoLinkTrackers = SettingsKey<Bool>("Tracking.autoLinkMangaDex", default: true)
     /// Which tracker lists are added to the library: an `ImportFollowsMode` raw value.
     let importFollows = SettingsKey<String>("Tracking.importFollows", default: ImportFollowsMode.off.rawValue)
-    /// Preferred source that imported titles are added from. Empty means the MangaDex source.
+    /// Source that imported titles are added from. Empty means none is picked, and nothing is imported.
     let primarySource = SettingsKey<String>("Tracking.primarySource", default: "")
 }
 
@@ -35,7 +35,7 @@ enum ImportFollowsMode: String, CaseIterable, Sendable {
         switch self {
             case .off: "Off"
             case .planToRead: "Plan to Read Only"
-            case .all: "All Follows"
+            case .all: "Whole List"
         }
     }
 }
