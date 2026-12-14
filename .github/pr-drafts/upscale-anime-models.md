@@ -14,6 +14,23 @@ The current Real-ESRGAN x2plus model is trained on photos and is about 33 MB. Ma
 | **Real-ESRGAN AnimeVideo-v3 (new)** | ~1.3 MB | anime |
 | **Anime4K CNN x2 L (new)** | ~52 KB | anime |
 
+### Comparison
+Same page with each model, captured in Aidoku on an iPad Air (M4). The crops are zoomed in with nearest-neighbor scaling, so nothing extra gets smoothed.
+
+<!-- drag 1-screentone-zoom.png here -->
+Screentone: the photo Real-ESRGAN model turns the tone into noisy texture. AnimeVideo-v3 keeps the lines crisp without that.
+
+<!-- drag 2-text-zoom.png here -->
+Lettering at 2x zoom.
+
+<!-- drag 4-split-realesrgan-vs-animevideov3.png here -->
+Real-ESRGAN x2plus (33 MB) vs AnimeVideo-v3 (1.3 MB).
+
+<details><summary>Full pages</summary>
+
+<!-- drag 0-full-pages.jpg here -->
+</details>
+
 ### What's in it
 - `models/AnimeVideoV3_x2.mlpackage` + `.json`
 - `models/Anime4K_x2_L.mlpackage` + `.json`
