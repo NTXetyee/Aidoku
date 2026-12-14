@@ -4,6 +4,8 @@
 
 Hi! This adds two small upscaling models made for anime and manga line art, and they plug into the existing `multiarray` config with no app changes.
 
+**Short version:** AnimeVideo-v3 matches or beats the 33 MB Real-ESRGAN model on manga pages at 1.3 MB (about 1/25 the size), and it does noticeably better on screentone. Anime4K gets close to waifu2x at just 52 KB. Comparison shots are below.
+
 ### Why
 The current Real-ESRGAN x2plus model is trained on photos and is about 33 MB. Manga pages are mostly clean lines and flat tones, and smaller models built for that kind of art do well on them while running a lot faster on older devices.
 
