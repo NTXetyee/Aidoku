@@ -22,8 +22,8 @@ Same page with each model, captured in Aidoku on an iPad Air (M4). Crops are zoo
 <!-- drag 1-screentone-zoom.png here -->
 Screentone: the photo Real-ESRGAN model turns the tone into noisy texture. AnimeVideo-v3 keeps the lines crisp without that.
 
-<!-- drag 2-text-zoom.png here -->
-Lettering at 2x zoom.
+<!-- drag 2-girl-zoom.png here -->
+Fine line art (ear and hair strands): AnimeVideo-v3 sharpens the lines without the halos and noise the photo model adds.
 
 <!-- drag 4-split-realesrgan-vs-animevideov3.png here -->
 Real-ESRGAN x2plus (33 MB) vs AnimeVideo-v3 (1.3 MB).
